@@ -1,0 +1,9 @@
+# Keep Windows line endings in everything Windows runs (a .cmd with Unix endings can fail; GitHub's "Download ZIP" honours this)
+* text=auto
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf

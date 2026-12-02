@@ -1,0 +1,24 @@
+# installers are not stored here (Chrome/Zoom exceed GitHub's 100 MB limit); Setup downloads them. See installers/README.md
+installers/*
+!installers/README.md
+*.zip
+*.msi
+*.exe
+# data, secrets, backups
+*.db
+*.sqlite*
+*.key
+*.pem
+*.crt
+certs/
+StudyGuard-backup-*/
+backup*/
+id_*
+.ssh/
+# python / logs
+__pycache__/
+*.pyc
+*.log
+# the family's own answers (written by the setup; children's names, account names, addresses)
+/config.json
+/my-*.json

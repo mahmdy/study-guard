@@ -1,0 +1,53 @@
+{
+  "_comment": "Choices offered by the setup questions. Add your own entries here if you like. 'show': false means the address is allowed (it is needed to sign in) but not listed on the start page.",
+  "sites": [
+    { "id": "gmail", "name": "Gmail", "entries": [
+      { "pattern": "mail.google.com",     "name": "Gmail",                  "show": true },
+      { "pattern": "gmail.com",           "name": "Gmail (short address)",  "show": false },
+      { "pattern": "accounts.google.com", "name": "Google account sign-in", "show": false } ] },
+    { "id": "gdocs", "name": "Google Docs, Sheets, Slides and Drive", "entries": [
+      { "pattern": "docs.google.com",     "name": "Google Docs",            "show": true },
+      { "pattern": "drive.google.com",    "name": "Google Drive",           "show": true },
+      { "pattern": "accounts.google.com", "name": "Google account sign-in", "show": false } ] },
+    { "id": "classroom", "name": "Google Classroom", "entries": [
+      { "pattern": "classroom.google.com", "name": "Google Classroom",      "show": true },
+      { "pattern": "accounts.google.com",  "name": "Google account sign-in", "show": false } ] },
+    { "id": "meet", "name": "Google Meet", "entries": [
+      { "pattern": "meet.google.com",     "name": "Google Meet",            "show": true },
+      { "pattern": "accounts.google.com", "name": "Google account sign-in", "show": false } ] },
+    { "id": "m365", "name": "Microsoft 365 on the web (Outlook, Teams, OneDrive)", "entries": [
+      { "pattern": "office.com",                "name": "Microsoft 365",            "show": true },
+      { "pattern": "microsoft365.com",          "name": "Microsoft 365 (short address)", "show": false },
+      { "pattern": "sharepoint.com",            "name": "SharePoint / OneDrive for school", "show": false },
+      { "pattern": "login.microsoftonline.com", "name": "Microsoft sign-in",        "show": false },
+      { "pattern": "login.live.com",            "name": "Microsoft account sign-in", "show": false } ] },
+    { "id": "chatgpt", "name": "ChatGPT", "entries": [
+      { "pattern": "chatgpt.com",     "name": "ChatGPT",        "show": true },
+      { "pattern": "auth.openai.com", "name": "OpenAI sign-in", "show": false } ] },
+    { "id": "gemini", "name": "Google Gemini", "entries": [
+      { "pattern": "gemini.google.com",   "name": "Google Gemini",          "show": true },
+      { "pattern": "accounts.google.com", "name": "Google account sign-in", "show": false } ] },
+    { "id": "khan", "name": "Khan Academy", "entries": [
+      { "pattern": "khanacademy.org", "name": "Khan Academy", "show": true } ] },
+    { "id": "wikipedia", "name": "Wikipedia", "entries": [
+      { "pattern": "wikipedia.org", "name": "Wikipedia", "show": true } ] },
+    { "id": "desmos", "name": "Desmos (graphing calculator)", "entries": [
+      { "pattern": "desmos.com", "name": "Desmos", "show": true } ] },
+    { "id": "geogebra", "name": "GeoGebra (maths)", "entries": [
+      { "pattern": "geogebra.org", "name": "GeoGebra", "show": true } ] },
+    { "id": "duolingo", "name": "Duolingo (languages)", "entries": [
+      { "pattern": "duolingo.com", "name": "Duolingo", "show": true } ] },
+    { "id": "quizlet", "name": "Quizlet (flash cards)", "entries": [
+      { "pattern": "quizlet.com", "name": "Quizlet", "show": true } ] },
+    { "id": "scratch", "name": "Scratch (programming for kids)", "entries": [
+      { "pattern": "scratch.mit.edu", "name": "Scratch", "show": true } ] },
+    { "id": "zoomweb", "name": "Zoom on the web (join meetings in the browser)", "entries": [
+      { "pattern": "zoom.us", "name": "Zoom", "show": true } ] }
+  ],
+  "extras": [
+    { "id": "zoom", "name": "Zoom Workplace", "exe": "Zoom.exe", "installed": "C:\\Program Files\\Zoom\\bin\\Zoom.exe",
+      "paths": ["%PROGRAMFILES%\\Zoom\\*"], "deny": [] },
+    { "id": "notepadpp", "name": "Notepad++", "exe": "notepad++.exe", "installed": "C:\\Program Files\\Notepad++\\notepad++.exe",
+      "paths": ["%PROGRAMFILES%\\Notepad++\\*"], "deny": ["%PROGRAMFILES%\\Notepad++\\updater\\*"] }
+  ]
+}

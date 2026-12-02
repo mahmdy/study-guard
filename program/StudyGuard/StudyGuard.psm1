@@ -1,0 +1,674 @@
+# StudyGuard.psm1 - policy engine for the study laptop (Windows PowerShell 5.1)
+# Reads C:\ProgramData\StudyGuard\config.json and applies:
+#   1. AppLocker rules (machine-wide, targeted by group/user SID)
+#   2. Per-user registry policy for every member of the local group "StudyUsers":
+#        Chrome (URL allowlist, no incognito/devtools/extensions), USB storage deny, Explorer/System lockdowns
+#   3. A per-user Chrome start page listing the allowed sites
+# ASCII only on purpose.
+
+$script:SgRoot    = $(if ($env:SG_ROOT) { $env:SG_ROOT } else { 'C:\ProgramData\StudyGuard' })     # SG_ROOT exists only for tests
+$script:SgCfgPath = Join-Path $script:SgRoot 'config.json'
+$script:SgLogPath = Join-Path $script:SgRoot 'logs\apply.log'
+$script:SgStartDirUrlPrefix = 'file:///C:/ProgramData/StudyGuard/startpage/'
+
+function Write-SgLog {
+  param([string]$Message)
+  $line = '{0} {1}' -f (Get-Date -Format 's'), $Message
+  try { Add-Content -Path $script:SgLogPath -Value $line -ErrorAction Stop } catch { }
+  Write-Host $line
+}
+
+function Get-SgConfig { Get-Content -Path $script:SgCfgPath -Raw | ConvertFrom-Json }
+# The dashboard (LOCAL SERVICE) must be able to read config.json. A freshly written file does not inherit that
+# permission, so it is re-granted after every save and at the start of every apply.
+function Grant-SgWebRead {
+  try { & icacls.exe $script:SgCfgPath /grant 'NT AUTHORITY\LOCAL SERVICE:(R)' | Out-Null } catch { }
+}
+function Save-SgConfig {
+  param($Config)
+  $tmp = "$($script:SgCfgPath).tmp"
+  ($Config | ConvertTo-Json -Depth 12) | Set-Content -Path $tmp -Encoding UTF8
+  Move-Item -Path $tmp -Destination $script:SgCfgPath -Force
+  Grant-SgWebRead
+}
+function Get-SgProp {
+  param($Obj, [string]$Name, $Default = $null)
+  if ($null -eq $Obj) { return $Default }
+  $p = $Obj.PSObject.Properties[$Name]
+  if ($p -and $null -ne $p.Value) { return $p.Value }
+  return $Default
+}
+function Test-SgScope {
+  param($Item, [string]$User)
+  $s = Get-SgProp $Item 'scope' 'all'
+  if (($s -is [string]) -and ($s -eq 'all')) { return $true }
+  return (@($s) -contains $User)
+}
+function Get-SgUserSid { param([string]$Name) (Get-LocalUser -Name $Name -ErrorAction Stop).SID.Value }
+function Get-SgStudyUsers {
+  @(Get-LocalGroupMember -Group 'StudyUsers' -ErrorAction SilentlyContinue |
+    Where-Object { $_.ObjectClass -eq 'User' } |
+    ForEach-Object { $_.Name -replace '^[^\\]+\\', '' })
+}
+
+# ---------------------------------------------------------------- AppLocker XML
+function ConvertTo-SgXml { param([string]$s) [System.Security.SecurityElement]::Escape($s) }
+
+function New-SgPathRule {
+  param([string]$Name, [string]$Sid, [string]$Action, [string]$Path, [string[]]$Except = @())
+  $ex = ''
+  if ($Except.Count -gt 0) {
+    $ex = '<Exceptions>' + (($Except | ForEach-Object { '<FilePathCondition Path="{0}" />' -f (ConvertTo-SgXml $_) }) -join '') + '</Exceptions>'
+  }
+  '<FilePathRule Id="{0}" Name="{1}" Description="StudyGuard" UserOrGroupSid="{2}" Action="{3}"><Conditions><FilePathCondition Path="{4}" /></Conditions>{5}</FilePathRule>' -f `
+    ([guid]::NewGuid().ToString()), (ConvertTo-SgXml $Name), $Sid, $Action, (ConvertTo-SgXml $Path), $ex
+}
+
+function New-SgPublisherRule {
+  param([string]$Name, [string]$Sid, [string]$Action, [string]$Publisher, [string]$Product = '*')
+  '<FilePublisherRule Id="{0}" Name="{1}" Description="StudyGuard" UserOrGroupSid="{2}" Action="{3}"><Conditions><FilePublisherCondition PublisherName="{4}" ProductName="{5}" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions></FilePublisherRule>' -f `
+    ([guid]::NewGuid().ToString()), (ConvertTo-SgXml $Name), $Sid, $Action, (ConvertTo-SgXml $Publisher), (ConvertTo-SgXml $Product)
+}
+
+# Windows tools a restricted study user must not be able to run (Deny beats Allow in AppLocker).
+function Get-SgSystemDenyPaths {
+  $names = @(
+    'cmd.exe','wscript.exe','cscript.exe','mshta.exe','reg.exe','taskmgr.exe','mmc.exe','msiexec.exe','control.exe',
+    'rundll32.exe','regsvr32.exe','certutil.exe','bitsadmin.exe','cmstp.exe','forfiles.exe','pcalua.exe','odbcconf.exe',
+    'schtasks.exe','at.exe','sc.exe','net.exe','net1.exe','netsh.exe','curl.exe','tar.exe','expand.exe','makecab.exe',
+    'extrac32.exe','wsl.exe','bash.exe','ftp.exe','tftp.exe','telnet.exe','runas.exe','taskkill.exe','mstsc.exe',
+    'msconfig.exe','msinfo32.exe','eventvwr.exe','perfmon.exe','resmon.exe','diskpart.exe','bcdedit.exe','vssadmin.exe',
+    'wbadmin.exe','dism.exe','sfc.exe','gpupdate.exe','gpresult.exe','takeown.exe','icacls.exe','cacls.exe','cipher.exe',
+    'fsutil.exe','mountvol.exe','SystemSettings.exe','UserAccountControlSettings.exe','SystemPropertiesAdvanced.exe',
+    'SystemPropertiesProtection.exe','SystemPropertiesRemote.exe','SystemPropertiesPerformance.exe',
+    'SystemPropertiesComputerName.exe','SystemPropertiesDataExecutionPrevention.exe','SystemPropertiesHardware.exe',
+    'OneDriveSetup.exe','winrs.exe','quickassist.exe','wmic.exe','tscon.exe','psr.exe','dsregcmd.exe','eudcedit.exe',
+    'iexplore.exe','charmap.exe','DeviceCredentialDeployment.exe','SystemSettingsAdminFlows.exe','SystemSettingsBroker.exe'
+  )
+  $out = New-Object System.Collections.Generic.List[string]
+  foreach ($n in $names) { $out.Add("%WINDIR%\System32\$n"); $out.Add("%WINDIR%\SysWOW64\$n") }
+  foreach ($n in 'ssh.exe','scp.exe','sftp.exe','ssh-keygen.exe','ssh-add.exe','ssh-agent.exe') { $out.Add("%WINDIR%\System32\OpenSSH\$n") }
+  $out.Add('%WINDIR%\System32\wbem\*')
+  $out.Add('%WINDIR%\System32\WindowsPowerShell\*')
+  $out.Add('%WINDIR%\SysWOW64\WindowsPowerShell\*')
+  $out.Add('%WINDIR%\Microsoft.NET\*')
+  $out.Add('%WINDIR%\regedit.exe')
+  # user-writable folders inside C:\Windows (classic AppLocker bypass spots)
+  foreach ($p in '%WINDIR%\Temp\*','%WINDIR%\Tasks\*','%WINDIR%\tracing\*','%WINDIR%\System32\spool\drivers\color\*',
+                 '%WINDIR%\System32\Tasks\*','%WINDIR%\SysWOW64\Tasks\*','%WINDIR%\registration\CRMLog\*','%WINDIR%\System32\com\dmp\*') { $out.Add($p) }
+  return $out.ToArray()
+}
+
+function Get-SgScopeSids {
+  param($Item, [string]$StudySid)
+  $s = Get-SgProp $Item 'scope' 'all'
+  if (($s -is [string]) -and ($s -eq 'all')) { return @($StudySid) }
+  return @(@($s) | ForEach-Object { Get-SgUserSid $_ })
+}
+
+function Build-SgAppLockerXml {
+  param($Cfg)
+  $sidAdmin = 'S-1-5-32-544'; $sidSvc = 'S-1-5-6'; $sidSys = 'S-1-5-18'; $sidAll = 'S-1-1-0'
+  $sidStudy = (Get-LocalGroup -Name 'StudyUsers').SID.Value
+  $sidFree  = (Get-LocalGroup -Name 'FreeUsers').SID.Value
+  $unres = New-Object System.Collections.Generic.List[object]
+  $unres.Add(@{ n = 'Administrators'; s = $sidAdmin })
+  $unres.Add(@{ n = 'Services';       s = $sidSvc })
+  $unres.Add(@{ n = 'SYSTEM';         s = $sidSys })
+  $unres.Add(@{ n = 'LOCAL SERVICE';  s = 'S-1-5-19' })
+  $unres.Add(@{ n = 'NETWORK SERVICE'; s = 'S-1-5-20' })
+  $unres.Add(@{ n = 'Free-time users'; s = $sidFree })
+  foreach ($p in @($Cfg.parents)) { $unres.Add(@{ n = "Parent $p"; s = (Get-SgUserSid $p) }) }
+  $enf = 'AuditOnly'; if ($Cfg.mode -eq 'enforce') { $enf = 'Enabled' }
+
+  # ---------- EXE ----------
+  $exe = New-Object System.Collections.Generic.List[string]
+  foreach ($u in $unres) { $exe.Add((New-SgPathRule "Unrestricted: $($u.n)" $u.s 'Allow' '*')) }
+  $exe.Add((New-SgPathRule 'Everyone: Windows folder' $sidAll 'Allow' '%WINDIR%\*'))
+  foreach ($c in @($Cfg.components)) { foreach ($p in @($c.paths)) { $exe.Add((New-SgPathRule "Study component: $($c.name)" $sidStudy 'Allow' $p)) } }
+  # suites (Office): allow the whole suite folders, except the individual app exes (those need their own allow)
+  $suiteApps = @($Cfg.apps | Where-Object { Get-SgProp $_ 'suite' $null })
+  foreach ($suiteName in @($suiteApps | ForEach-Object { $_.suite } | Select-Object -Unique)) {
+    $except = @($suiteApps | Where-Object { $_.suite -eq $suiteName } | ForEach-Object { @($_.paths) })
+    foreach ($p in @($Cfg.suites.$suiteName.component_paths)) { $exe.Add((New-SgPathRule "Study suite components: $suiteName" $sidStudy 'Allow' $p $except)) }
+  }
+  foreach ($a in @($Cfg.apps)) {
+    foreach ($d in @(Get-SgProp $a 'deny' @())) { $exe.Add((New-SgPathRule "Study DENY: $($a.name) part" $sidStudy 'Deny' $d)) }
+    if (-not (Get-SgProp $a 'enabled' $true)) { continue }
+    foreach ($t in (Get-SgScopeSids $a $sidStudy)) { foreach ($p in @($a.paths)) { $exe.Add((New-SgPathRule "Study allow: $($a.name)" $t 'Allow' $p)) } }
+  }
+  foreach ($p in (Get-SgSystemDenyPaths)) { $exe.Add((New-SgPathRule 'Study DENY: system tool' $sidStudy 'Deny' $p)) }
+  foreach ($p in @($Cfg.extra_deny)) { $exe.Add((New-SgPathRule 'Study DENY: admin extra' $sidStudy 'Deny' $p)) }
+
+  # ---------- SCRIPT ----------
+  $scr = New-Object System.Collections.Generic.List[string]
+  foreach ($u in $unres) { $scr.Add((New-SgPathRule "Unrestricted: $($u.n)" $u.s 'Allow' '*')) }
+  $scr.Add((New-SgPathRule 'Everyone: Windows folder'  $sidAll 'Allow' '%WINDIR%\*'))
+  $scr.Add((New-SgPathRule 'Everyone: Program Files'   $sidAll 'Allow' '%PROGRAMFILES%\*'))
+
+  # ---------- MSI ----------
+  $msi = New-Object System.Collections.Generic.List[string]
+  foreach ($u in $unres) { $msi.Add((New-SgPathRule "Unrestricted: $($u.n)" $u.s 'Allow' '*')) }
+  $msi.Add((New-SgPathRule 'Everyone: cached installers' $sidAll 'Allow' '%WINDIR%\Installer\*'))
+
+  # ---------- APPX (packaged apps) ----------
+  $apx = New-Object System.Collections.Generic.List[string]
+  foreach ($u in $unres) { $apx.Add((New-SgPublisherRule "Unrestricted: $($u.n)" $u.s 'Allow' '*' '*')) }
+  foreach ($pub in @($Cfg.appx_system_publishers)) { $apx.Add((New-SgPublisherRule 'Study: Windows system packages' $sidStudy 'Allow' $pub '*')) }
+  foreach ($a in @($Cfg.appx)) {
+    if (-not (Get-SgProp $a 'enabled' $true)) { continue }
+    foreach ($t in (Get-SgScopeSids $a $sidStudy)) { $apx.Add((New-SgPublisherRule "Study allow: $($a.name)" $t 'Allow' $a.publisher $a.product)) }
+  }
+  foreach ($d in @($Cfg.appx_deny)) { $apx.Add((New-SgPublisherRule "Study DENY: $($d.name)" $sidStudy 'Deny' $d.publisher $d.product)) }
+
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.AppendLine('<AppLockerPolicy Version="1">')
+  foreach ($set in @(@('Exe', $exe), @('Script', $scr), @('Msi', $msi), @('Appx', $apx))) {
+    [void]$sb.AppendLine(('  <RuleCollection Type="{0}" EnforcementMode="{1}">' -f $set[0], $enf))
+    foreach ($r in $set[1]) { [void]$sb.AppendLine('    ' + $r) }
+    [void]$sb.AppendLine('  </RuleCollection>')
+  }
+  [void]$sb.AppendLine('  <RuleCollection Type="Dll" EnforcementMode="NotConfigured" />')
+  [void]$sb.AppendLine('</AppLockerPolicy>')
+  return $sb.ToString()
+}
+
+function Set-SgAppIdService {
+  try { Set-Service -Name AppIDSvc -StartupType Automatic -ErrorAction Stop; Write-SgLog 'AppIDSvc startup = Automatic (Set-Service)' }
+  catch {
+    & sc.exe config appidsvc start= auto | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      try { Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\AppIDSvc' -Name Start -Value 2 -ErrorAction Stop; Write-SgLog 'AppIDSvc startup = Automatic (registry)' }
+      catch { Write-SgLog "WARNING: could not set AppIDSvc to Automatic: $($_.Exception.Message)" }
+    } else { Write-SgLog 'AppIDSvc startup = Automatic (sc.exe)' }
+  }
+  $svc = Get-Service -Name AppIDSvc
+  if ($svc.Status -ne 'Running') { Start-Service -Name AppIDSvc }
+}
+
+function Set-SgAppLocker {
+  param($Cfg)
+  $xml = Build-SgAppLockerXml -Cfg $Cfg
+  $dataDir = Join-Path $script:SgRoot 'data'
+  $xmlPath = Join-Path $dataDir 'applocker.xml'
+  if (Test-Path $xmlPath) { Copy-Item $xmlPath (Join-Path $dataDir 'applocker.previous.xml') -Force }
+  Set-Content -Path $xmlPath -Value $xml -Encoding UTF8
+  Set-SgAppIdService
+  Set-AppLockerPolicy -XmlPolicy $xmlPath
+  $n = ([regex]::Matches($xml, '<File(Path|Publisher)Rule ')).Count
+  Write-SgLog "AppLocker policy applied: $n rules, mode=$($Cfg.mode)"
+}
+
+# ---------------------------------------------------------------- per-user registry
+if (-not ('SgUserEnv' -as [type])) {
+  Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class SgUserEnv {
+  [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+  public static extern int CreateProfile(string sid, string user, StringBuilder path, uint cch);
+}
+"@
+}
+
+function Get-SgProfilePath {
+  param([string]$Sid)
+  $p = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -ErrorAction SilentlyContinue
+  if ($p) { return $p.ProfileImagePath }
+  return $null
+}
+
+function Initialize-SgProfile {
+  param([string]$User)
+  $sid = Get-SgUserSid $User
+  $path = Get-SgProfilePath $sid
+  if ($path -and (Test-Path (Join-Path $path 'NTUSER.DAT'))) { return $path }
+  $sb = New-Object System.Text.StringBuilder 260
+  $hr = [SgUserEnv]::CreateProfile($sid, $User, $sb, 260)
+  Write-SgLog ('CreateProfile {0}: hr=0x{1:X8}' -f $User, $hr)
+  return $sb.ToString()
+}
+
+# Runs $Do with the registry root of the user's hive. Uses the live hive if the user is logged on,
+# otherwise loads NTUSER.DAT briefly. Returns $false if skipped.
+function Invoke-SgHive {
+  param([string]$User, [scriptblock]$Do, [switch]$OnlineOnly)
+  $sid = Get-SgUserSid $User
+  if (Test-Path "Registry::HKEY_USERS\$sid") { & $Do "Registry::HKEY_USERS\$sid" $sid; return $true }
+  if ($OnlineOnly) { return $false }
+  $prof = Initialize-SgProfile -User $User
+  $nt = Join-Path $prof 'NTUSER.DAT'
+  if (-not (Test-Path $nt)) { throw "no NTUSER.DAT for $User" }
+  $key = 'SGAPPLY_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+  & reg.exe load "HKU\$key" $nt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "reg load failed for $User" }
+  try { & $Do "Registry::HKEY_USERS\$key" $sid }
+  finally {
+    [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+    for ($i = 0; $i -lt 8; $i++) { & reg.exe unload "HKU\$key" 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500; [gc]::Collect() }
+  }
+  return $true
+}
+
+function Set-SgDword  { param([string]$Path, [string]$Name, [int]$Value) New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType DWord -Force | Out-Null }
+function Set-SgString { param([string]$Path, [string]$Name, [string]$Value) New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType String -Force | Out-Null }
+function Set-SgList {
+  param([string]$Base, [string]$Name, [string[]]$Items)
+  $k = Join-Path $Base $Name
+  if (Test-Path $k) { Remove-Item $k -Recurse -Force }
+  New-Item -Path $k -Force | Out-Null
+  $i = 1; foreach ($v in $Items) { Set-SgString -Path $k -Name "$i" -Value $v; $i++ }
+}
+
+# The user may not edit a key we wrote (Deny write for that user's SID).
+function Lock-SgKey {
+  param([string]$Path, [string]$Sid)
+  $acl = Get-Acl -Path $Path
+  $id = New-Object System.Security.Principal.SecurityIdentifier($Sid)
+  $rights = [System.Security.AccessControl.RegistryRights]'SetValue,CreateSubKey,Delete,ChangePermissions,TakeOwnership'
+  $rule = New-Object System.Security.AccessControl.RegistryAccessRule($id, $rights, 'ContainerInherit', 'None', 'Deny')
+  $acl.AddAccessRule($rule)
+  Set-Acl -Path $Path -AclObject $acl
+}
+
+function Get-SgStartUrl { param([string]$User) $script:SgStartDirUrlPrefix + $User + '.html' }
+
+function Set-SgChromePolicy {
+  param([string]$Root, $Cfg, [string]$User)
+  $base = "$Root\Software\Policies\Google\Chrome"
+  if (Test-Path $base) { Remove-Item $base -Recurse -Force }
+  New-Item -Path $base -Force | Out-Null
+  $dw = [ordered]@{
+    IncognitoModeAvailability = 1; BrowserGuestModeEnabled = 0; BrowserAddPersonEnabled = 0; DeveloperToolsAvailability = 2
+    BrowserSignin = 0; SyncDisabled = 1; DefaultSearchProviderEnabled = 0; HomepageIsNewTabPage = 0; ShowHomeButton = 1
+    RestoreOnStartup = 4; DefaultBrowserSettingEnabled = 0; MetricsReportingEnabled = 0; DownloadRestrictions = 1
+    PromptForDownloadLocation = 0; AllowDeletingBrowserHistory = 0; TranslateEnabled = 0; ChromeCleanupEnabled = 0
+    EnableMediaRouter = 0; ImportBookmarks = 0; ImportHistory = 0; ImportSavedPasswords = 0; ImportSearchEngine = 0
+  }
+  foreach ($k in $dw.Keys) { Set-SgDword -Path $base -Name $k -Value $dw[$k] }
+  $start = Get-SgStartUrl $User
+  Set-SgString -Path $base -Name 'HomepageLocation' -Value $start
+  Set-SgString -Path $base -Name 'NewTabPageLocation' -Value $start
+  $allow = @($Cfg.urls | Where-Object { Test-SgScope $_ $User } | ForEach-Object { $_.pattern }) + @($script:SgStartDirUrlPrefix)
+  Set-SgList -Base $base -Name 'URLBlocklist' -Items @('*')
+  Set-SgList -Base $base -Name 'URLAllowlist' -Items $allow
+  Set-SgList -Base $base -Name 'ExtensionInstallBlocklist' -Items @('*')
+  Set-SgList -Base $base -Name 'RestoreOnStartupURLs' -Items @($start)
+}
+
+function Set-SgUsbPolicy {
+  param([string]$Root)
+  $k = "$Root\Software\Policies\Microsoft\Windows\RemovableStorageDevices"
+  New-Item -Path $k -Force | Out-Null
+  Set-SgDword -Path $k -Name 'Deny_All' -Value 1
+}
+
+function Set-SgShellPolicy {
+  param([string]$Root, [string]$Sid)
+  $exp = "$Root\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+  $sys = "$Root\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+  foreach ($k in $exp, $sys) { if (Test-Path $k) { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue }; New-Item -Path $k -Force | Out-Null }
+  Set-SgDword $exp 'NoRun' 1
+  Set-SgDword $exp 'NoControlPanel' 1
+  Set-SgDword $exp 'NoFolderOptions' 1
+  Set-SgDword $sys 'DisableTaskMgr' 1
+  Set-SgDword $sys 'DisableRegistryTools' 2
+  Set-SgDword $sys 'DisableChangePassword' 1
+  $w = "$Root\Software\Policies\Microsoft\Windows\System"; New-Item -Path $w -Force | Out-Null; Set-SgDword $w 'DisableCMD' 2
+  $s = "$Root\Software\Policies\Microsoft\WindowsStore"; New-Item -Path $s -Force | Out-Null; Set-SgDword $s 'RemoveWindowsStore' 1
+  $e = "$Root\Software\Policies\Microsoft\Windows\Explorer"; New-Item -Path $e -Force | Out-Null; Set-SgDword $e 'DisableSearchBoxSuggestions' 1
+  # Edge and OneDrive are not allowed for study accounts: stop them from launching themselves at sign-in,
+  # so the child does not see "blocked" messages for programs they never opened.
+  foreach ($rk in 'Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce') {
+    $k = "$Root\$rk"
+    if (Test-Path $k) {
+      foreach ($n in (Get-Item $k).GetValueNames()) { if ($n -match '^(OneDrive|OneDriveSetup|MicrosoftEdgeAutoLaunch)') { Remove-ItemProperty -Path $k -Name $n -ErrorAction SilentlyContinue } }
+    }
+  }
+  $edge = "$Root\Software\Policies\Microsoft\Edge"; New-Item -Path $edge -Force | Out-Null
+  Set-SgDword $edge 'StartupBoostEnabled' 0; Set-SgDword $edge 'BackgroundModeEnabled' 0
+  Set-SgDword $edge 'HideFirstRunExperience' 1; Set-SgDword $edge 'DefaultBrowserSettingEnabled' 0
+  foreach ($k in $exp, $sys) { Lock-SgKey -Path $k -Sid $Sid }
+}
+
+function Write-SgStartPage {
+  param($Cfg, [string]$User)
+  $dir = $Cfg.start_dir
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $items = @($Cfg.urls | Where-Object { (Test-SgScope $_ $User) -and (Get-SgProp $_ 'show' $true) })
+  $links = ($items | ForEach-Object { '<a class="tile" href="{0}"><span>{1}</span><small>{2}</small></a>' -f (ConvertTo-SgXml $_.link), (ConvertTo-SgXml $_.name), (ConvertTo-SgXml $_.pattern) }) -join "`r`n"
+  $html = @"
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Study browser</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body{font-family:Segoe UI,Arial,sans-serif;background:#f4f6fb;color:#1c2333;margin:0;padding:40px 24px}
+  h1{font-size:28px;margin:0 0 4px} p{margin:0 0 28px;color:#566}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;max-width:900px}
+  .tile{display:block;background:#fff;border:1px solid #d9deea;border-radius:12px;padding:18px 20px;text-decoration:none;color:inherit}
+  .tile:hover{border-color:#3b6fd4;box-shadow:0 2px 10px rgba(59,111,212,.15)}
+  .tile span{display:block;font-size:18px;font-weight:600} .tile small{color:#667}
+</style></head><body>
+<h1>Study browser</h1><p>These are the sites you can use for study.</p>
+<div class="grid">
+$links
+</div></body></html>
+"@
+  Set-Content -Path (Join-Path $dir "$User.html") -Value $html -Encoding UTF8
+}
+
+function Invoke-SgApplyUser {
+  param([string]$User, $Cfg, [switch]$OnlineOnly)
+  Write-SgStartPage -Cfg $Cfg -User $User
+  $ok = Invoke-SgHive -User $User -OnlineOnly:$OnlineOnly -Do {
+    param($root, $sid)
+    Set-SgChromePolicy -Root $root -Cfg $Cfg -User $User
+    Set-SgUsbPolicy -Root $root
+    Set-SgShellPolicy -Root $root -Sid $sid
+  }
+  if ($ok) { Write-SgLog "user policy applied: $User" } else { Write-SgLog "user policy SKIPPED (offline hive not touched): $User" }
+}
+
+function Invoke-SgApply {
+  [CmdletBinding()]
+  param([ValidateSet('audit', 'enforce')][string]$Mode, [switch]$OnlineOnly, [string[]]$OnlyUser, [switch]$SkipAppLocker)
+  $mutex = New-Object System.Threading.Mutex($false, 'Global\StudyGuardApply')
+  if (-not $mutex.WaitOne(60000)) { throw 'another apply is running' }
+  try {
+    Grant-SgWebRead
+    $cfg = Get-SgConfig
+    if ($Mode -and $cfg.mode -ne $Mode) { $cfg.mode = $Mode; Save-SgConfig $cfg; Write-SgLog "mode set to $Mode" }
+    if (-not $SkipAppLocker) { Set-SgAppLocker -Cfg $cfg }
+    $users = @(Get-SgStudyUsers); if ($OnlyUser) { $users = @($OnlyUser) }
+    foreach ($u in $users) { Invoke-SgApplyUser -User $u -Cfg $cfg -OnlineOnly:$OnlineOnly }
+  } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+}
+
+# ---------------------------------------------------------------- admin edits (used by the Manager window)
+function Backup-SgConfig {
+  $dir = Join-Path $script:SgRoot 'data\config-history'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  Copy-Item $script:SgCfgPath (Join-Path $dir ('config-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))) -Force
+  Get-ChildItem $dir -Filter 'config-*.json' | Sort-Object LastWriteTime -Descending | Select-Object -Skip 60 | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function ConvertTo-SgScope {
+  param([string[]]$Scope)
+  $s = @($Scope | Where-Object { $_ })
+  if ($s.Count -eq 0 -or ($s.Count -eq 1 -and $s[0] -eq 'all')) { return 'all' }
+  $valid = Get-SgStudyUsers
+  foreach ($u in $s) { if ($valid -notcontains $u) { throw "'$u' is not a study account." } }
+  return @($s)
+}
+
+function Add-SgUrl {
+  param([Parameter(Mandatory)][string]$Pattern, [string]$Name, [string[]]$Scope = @('all'), [bool]$Show = $true)
+  $p = ($Pattern.Trim().ToLower() -replace '^https?://', '') -replace '/+$', ''
+  if ($p -notmatch '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(/[A-Za-z0-9._~%/-]*)?$') { throw "That is not a valid website address: $Pattern" }
+  $site = ($p -split '/')[0]
+  if ($site -notmatch '\.') { throw 'A website address needs a dot, for example example.com' }
+  $sc = ConvertTo-SgScope $Scope
+  $cfg = Get-SgConfig
+  Backup-SgConfig
+  $label = $Name; if (-not $label) { $label = $site }
+  $item = [pscustomobject]@{ pattern = $p; name = $label; link = "https://$p"; show = $Show; scope = $sc }
+  $cfg.urls = @(@($cfg.urls | Where-Object { $_.pattern -ne $p }) + $item)
+  Save-SgConfig $cfg
+  Write-SgLog "website allowed: $p (scope: $($sc -join ','))  by $env:USERNAME"
+}
+
+function Remove-SgUrl {
+  param([Parameter(Mandatory)][string]$Pattern)
+  $cfg = Get-SgConfig
+  Backup-SgConfig
+  $cfg.urls = @($cfg.urls | Where-Object { $_.pattern -ne $Pattern })
+  Save-SgConfig $cfg
+  Write-SgLog "website removed: $Pattern  by $env:USERNAME"
+}
+
+function ConvertTo-SgRulePath {
+  param([string]$Folder)
+  $pf86 = ${env:ProgramFiles(x86)}
+  if ($Folder.StartsWith($pf86, [StringComparison]::OrdinalIgnoreCase)) { return '%OSDRIVE%' + $Folder.Substring(2) + '\*' }
+  return '%PROGRAMFILES%' + $Folder.Substring($env:ProgramFiles.Length) + '\*'
+}
+
+# The folder an "allow this program" rule should cover: the program's own folder under Program Files
+# (one level deeper for vendor folders such as Google or Microsoft). Refuses anything a child could write to.
+function Resolve-SgAppFolder {
+  param([Parameter(Mandatory)][string]$Full)
+  $pf = $env:ProgramFiles; $pf86 = ${env:ProgramFiles(x86)}
+  $root = $null
+  if ($Full.StartsWith($pf86 + '\', [StringComparison]::OrdinalIgnoreCase)) { $root = $pf86 }
+  elseif ($Full.StartsWith($pf + '\', [StringComparison]::OrdinalIgnoreCase)) { $root = $pf }
+  if (-not $root) {
+    throw ("This program is not in Program Files, so it cannot be allowed safely: a child could replace or copy files in that folder.`n" +
+           "Install it for all users (it should end up in C:\Program Files) and choose it again.")
+  }
+  $parts = $Full.Substring($root.Length + 1).Split('\')
+  if ($parts.Count -lt 2) { throw 'The program sits directly in Program Files; install it in its own folder first.' }
+  $containers = 'Google', 'Microsoft', 'Adobe', 'Oracle', 'JetBrains', 'Common Files', 'Mozilla', 'Windows Defender', 'WindowsApps'
+  if ($containers -contains $parts[0]) {
+    if ($parts.Count -lt 3) { throw 'Choose a program inside its own product folder.' }
+    return (Join-Path $root "$($parts[0])\$($parts[1])")
+  }
+  return (Join-Path $root $parts[0])
+}
+
+# Works out what an "allow this program" rule would cover, without changing anything.
+function Get-SgAppPlan {
+  param([Parameter(Mandatory)][string]$ExePath)
+  if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { throw "File not found: $ExePath" }
+  $full = (Resolve-Path -LiteralPath $ExePath).Path
+  if ($full -notmatch '\.exe$') { throw 'Choose a program file that ends in .exe' }
+  $folder = Resolve-SgAppFolder $full
+  $sig = Get-AuthenticodeSignature -FilePath $full
+  $vi = (Get-Item -LiteralPath $full).VersionInfo
+  $name = $vi.FileDescription; if (-not $name) { $name = $vi.ProductName }; if (-not $name) { $name = [IO.Path]::GetFileNameWithoutExtension($full) }
+  $signer = ''; if ($sig.SignerCertificate) { $signer = ($sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+).*$', '$1') }
+  [pscustomobject]@{ Exe = $full; FileName = [IO.Path]::GetFileName($full); Name = $name; Folder = $folder; RulePath = (ConvertTo-SgRulePath $folder)
+                     Signature = [string]$sig.Status; Signer = $signer }
+}
+
+function Add-SgApp {
+  param([Parameter(Mandatory)][string]$ExePath, [string]$Name, [string[]]$Scope = @('all'), [string]$Folder, [switch]$AllowUnsigned)
+  $plan = Get-SgAppPlan -ExePath $ExePath
+  if ($plan.Signature -ne 'Valid' -and -not $AllowUnsigned) { throw "This program is not digitally signed ($($plan.Signature)). Allowing unsigned programs is not recommended." }
+  $rulePath = $plan.RulePath
+  if ($Folder) { $rulePath = ConvertTo-SgRulePath $Folder }
+  $sc = ConvertTo-SgScope $Scope
+  $label = $Name; if (-not $label) { $label = $plan.Name }
+  $cfg = Get-SgConfig
+  Backup-SgConfig
+  $item = [pscustomobject]@{ name = $label; exe = $plan.FileName; enabled = $true; scope = $sc; paths = @($rulePath); custom = $true }
+  $cfg.apps = @(@($cfg.apps | Where-Object { $_.name -ne $label }) + $item)
+  Save-SgConfig $cfg
+  Write-SgLog "program allowed: $label ($rulePath) scope: $($sc -join ',')  by $env:USERNAME"
+}
+
+function Set-SgAppEnabled {
+  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][bool]$Enabled)
+  $cfg = Get-SgConfig
+  $a = @($cfg.apps | Where-Object { $_.name -eq $Name })
+  if ($a.Count -eq 0) { throw "No such program: $Name" }
+  Backup-SgConfig
+  $a[0].enabled = $Enabled
+  Save-SgConfig $cfg
+  Write-SgLog "program $Name enabled=$Enabled  by $env:USERNAME"
+}
+
+function Remove-SgApp {
+  param([Parameter(Mandatory)][string]$Name)
+  $cfg = Get-SgConfig
+  $a = @($cfg.apps | Where-Object { $_.name -eq $Name })
+  if ($a.Count -eq 0) { throw "No such program: $Name" }
+  Backup-SgConfig
+  if (Get-SgProp $a[0] 'suite' $null) { $a[0].enabled = $false; Write-SgLog "program turned off (suite app): $Name  by $env:USERNAME" }
+  else { $cfg.apps = @($cfg.apps | Where-Object { $_.name -ne $Name }); Write-SgLog "program removed: $Name  by $env:USERNAME" }
+  Save-SgConfig $cfg
+}
+
+function Set-SgItemScope {
+  param([ValidateSet('app', 'url')][string]$Kind, [Parameter(Mandatory)][string]$Key, [string[]]$Scope)
+  $cfg = Get-SgConfig
+  $sc = ConvertTo-SgScope $Scope
+  if ($Kind -eq 'app') { $items = @($cfg.apps | Where-Object { $_.name -eq $Key }) } else { $items = @($cfg.urls | Where-Object { $_.pattern -eq $Key }) }
+  if ($items.Count -eq 0) { throw "Not found: $Key" }
+  Backup-SgConfig
+  $items[0].scope = $sc
+  Save-SgConfig $cfg
+  Write-SgLog "scope changed ($Kind $Key): $($sc -join ',')  by $env:USERNAME"
+}
+
+# Takes every per-user restriction out of the study profiles (used by the emergency-off script).
+function Remove-SgUserPolicies {
+  param([switch]$DryRun)
+  foreach ($u in (Get-SgStudyUsers)) {
+    [void](Invoke-SgHive -User $u -Do {
+      param($root, $sid)
+      $keys = @("$root\Software\Policies\Google\Chrome", "$root\Software\Policies\Microsoft\Edge",
+                "$root\Software\Policies\Microsoft\Windows\RemovableStorageDevices",
+                "$root\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "$root\Software\Microsoft\Windows\CurrentVersion\Policies\System",
+                "$root\Software\Policies\Microsoft\Windows\System", "$root\Software\Policies\Microsoft\WindowsStore", "$root\Software\Policies\Microsoft\Windows\Explorer")
+      foreach ($k in $keys) {
+        if (Test-Path $k) {
+          if ($DryRun) { Write-SgLog "[dry run] $u : would remove $($k -replace '^.*?\\Software', 'Software')" }
+          else { Remove-Item $k -Recurse -Force; Write-SgLog "$u : removed $($k -replace '^.*?\\Software', 'Software')" }
+        }
+      }
+    })
+  }
+}
+
+# ---------------------------------------------------------------- installed programs (dashboard, Manager and setup wizard)
+function Get-SgSha1Id([string]$Text) {
+  $sha = [Security.Cryptography.SHA1]::Create()
+  return ((($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text.ToLower()))) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 12)
+}
+
+function Expand-SgRulePath([string]$P) {
+  return $P.Replace('%PROGRAMFILES%', $env:ProgramFiles).Replace('%OSDRIVE%', $env:SystemDrive).Replace('%WINDIR%', $env:windir)
+}
+
+# Is this program already covered by an enabled allow rule in the settings?
+function Test-SgExeAllowed {
+  param([string]$Exe, $Cfg)
+  if (-not $Cfg) { return $false }
+  foreach ($a in @($Cfg.apps)) {
+    if (-not (Get-SgProp $a 'enabled' $true)) { continue }
+    foreach ($p in @($a.paths)) {
+      $e = Expand-SgRulePath $p
+      if ($e.EndsWith('\*')) { if ($Exe.StartsWith($e.Substring(0, $e.Length - 1), [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+      elseif ($Exe -ieq $e) { return $true }
+    }
+  }
+  return $false
+}
+
+$script:SgBadExe = '(?i)^(unins|uninst|setup|update|updater|crash|helper|install|cleanup|cleanreg|repair|elevat|notification|vc_redist|dotnet)'
+
+# The program's main exe, found by matching the product name against the exe names. No guessing: no match means "not offered".
+function Select-SgMainExe {
+  param([string]$Folder, [string]$Name)
+  $exes = @(Get-ChildItem -LiteralPath $Folder -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $script:SgBadExe })
+  if (-not $exes.Count) { $exes = @(Get-ChildItem -LiteralPath $Folder -Filter *.exe -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $script:SgBadExe }) }
+  $tok = @(($Name.ToLower() -replace '[^a-z0-9+ ]', ' ') -split '\s+' | Where-Object { $_.Length -ge 3 -and $_ -notin 'the', 'for', 'and', 'inc', 'ltd', 'x64', 'x86', 'bit', '64bit' })
+  foreach ($e in $exes) {
+    $b = [IO.Path]::GetFileNameWithoutExtension($e.Name).ToLower()
+    foreach ($t in $tok) { if ($b -like "*$t*" -or $t -like "*$b*") { return $e.FullName } }
+  }
+  return $null
+}
+
+# Programs a parent could reasonably allow: installed for all users (Program Files), digitally signed, not a tool that
+# would undo the restrictions (interpreters, shells, remote access, virtual machines).
+function Get-SgInstalledPrograms {
+  [CmdletBinding()]
+  param([switch]$IncludeRisky, [switch]$IncludeUnsigned)
+  $pf = $env:ProgramFiles; $pf86 = ${env:ProgramFiles(x86)}
+  $cfg = $null; try { if (Test-Path $script:SgCfgPath) { $cfg = Get-SgConfig } } catch { }
+  $skip = '(?i)(update|hotfix|redistributable|runtime|driver|visual c\+\+|\.net (core|framework|runtime|sdk)|windows sdk|webview2|\bedge\b|onedrive|vcredist|documentation|language pack|proofing|^microsoft 365|office 16|click-to-run|intel\(r\)|nvidia|realtek|waves |broadcom|bluetooth|wireless lan|chipset|zoom (plugin|outlook)|google chrome elevation)'
+  # tools that would undo the restrictions: interpreters, shells, remote access, virtual machines, other browsers (only Chrome is restricted)
+  $risky = '(?i)(^python|python \d|\bnode(js)?\b|\bjava\b|\bjdk\b|\bjre\b|openjdk|\bruby\b|\bperl\b|powershell|\bgit\b|\bbash\b|\bwsl\b|putty|\bssh\b|vmware|virtualbox|\bdocker\b|anydesk|teamviewer|remote desktop|\bvnc\b|wireshark|nmap|cygwin|msys|mingw|\bsdk\b|firefox|\bbrave\b|\bopera\b|vivaldi|tor browser|chromium|\bedge\b|\bgit-|hex editor|debugger|decompiler|packet tracer|winrar|7-zip|7zip|peazip|winzip|bandizip|torrent|tixati|qbittorrent|utorrent|osquery|installation assistant|\bvpn\b|outline|wireguard|openvpn|tailscale|proton|copilot)'
+  $items = @{}
+  $keys = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue)
+  foreach ($k in $keys) {
+    if (-not $k.DisplayName -or $k.SystemComponent -eq 1 -or $k.PSObject.Properties['ParentKeyName']) { continue }
+    if ($k.DisplayName -match $skip) { continue }
+    if (-not $IncludeRisky -and $k.DisplayName -match $risky) { continue }
+    $exe = $null
+    if ($k.DisplayIcon) {
+      $ic = ([string]$k.DisplayIcon) -replace '^"?([^",]+)"?.*$', '$1'
+      if ($ic -match '\.exe$' -and (Test-Path -LiteralPath $ic) -and ([IO.Path]::GetFileName($ic) -notmatch $script:SgBadExe)) { $exe = $ic }
+    }
+    if (-not $exe -and $k.InstallLocation -and (Test-Path -LiteralPath $k.InstallLocation)) { $exe = Select-SgMainExe -Folder $k.InstallLocation -Name $k.DisplayName }
+    if (-not $exe) { continue }
+    $full = (Resolve-Path -LiteralPath $exe -ErrorAction SilentlyContinue).Path
+    if (-not $full) { continue }
+    if (-not ($full.StartsWith($pf + '\', [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($pf86 + '\', [StringComparison]::OrdinalIgnoreCase))) { continue }
+    if (-not $IncludeRisky -and (([IO.Path]::GetFileName($full) -match $risky) -or ($full -match '(?i)onedrive'))) { continue }
+    $id = Get-SgSha1Id $full
+    if ($items.ContainsKey($id)) { continue }
+    $sig = Get-AuthenticodeSignature -LiteralPath $full
+    if ($sig.Status -ne 'Valid' -and -not $IncludeUnsigned) { continue }          # unsigned programs cannot be allowed anyway
+    $items[$id] = [pscustomobject]@{ Id = $id; Name = ([string]$k.DisplayName).Trim(); Exe = $full; Folder = (Split-Path $full -Parent); Publisher = [string]$k.Publisher
+                                     Signature = [string]$sig.Status; Allowed = (Test-SgExeAllowed $full $cfg); Suite = '' }
+  }
+  # Microsoft 365 / Office: one uninstall entry, but each program is allowed (or not) on its own
+  $office = Join-Path $pf 'Microsoft Office\root\Office16'
+  $names = [ordered]@{ 'WINWORD.EXE' = 'Microsoft Word'; 'EXCEL.EXE' = 'Microsoft Excel'; 'POWERPNT.EXE' = 'Microsoft PowerPoint'; 'OUTLOOK.EXE' = 'Microsoft Outlook'
+                       'ONENOTE.EXE' = 'Microsoft OneNote'; 'MSACCESS.EXE' = 'Microsoft Access'; 'MSPUB.EXE' = 'Microsoft Publisher' }
+  foreach ($e in $names.Keys) {
+    $p = Join-Path $office $e
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    $id = Get-SgSha1Id $p
+    $sig = Get-AuthenticodeSignature -LiteralPath $p
+    $items[$id] = [pscustomobject]@{ Id = $id; Name = $names[$e]; Exe = $p; Folder = $office; Publisher = 'Microsoft Corporation'; Signature = [string]$sig.Status
+                                     Allowed = (Test-SgExeAllowed $p $cfg); Suite = 'office' }
+  }
+  return @($items.Values | Sort-Object Name)
+}
+
+# The same list as a file the dashboard can read (it never sees paths it could abuse: the applier re-scans by id).
+function Write-SgInstalledPrograms {
+  $list = @(Get-SgInstalledPrograms)
+  $dir = Join-Path $script:SgRoot 'control'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $out = [pscustomobject]@{ generated = (Get-Date).ToString('s'); programs = @($list | ForEach-Object {
+    [pscustomobject]@{ id = $_.Id; name = $_.Name; exe = $_.Exe; publisher = $_.Publisher; signature = $_.Signature; allowed = $_.Allowed; suite = $_.Suite } }) }
+  $tmp = Join-Path $dir 'installed_programs.json.tmp'
+  ($out | ConvertTo-Json -Depth 5) | Set-Content -Path $tmp -Encoding UTF8
+  Move-Item -Path $tmp -Destination (Join-Path $dir 'installed_programs.json') -Force
+  Write-SgLog "installed-program list refreshed ($($list.Count) programs)"
+}
+
+# Programs Windows starts for every user at sign-in (audio and touchpad helpers and the like). Children's accounts must be
+# allowed to run them, or they fail with "blocked" messages at every sign-in.
+function Get-SgStartupHelpers {
+  $pf = $env:ProgramFiles; $pf86 = ${env:ProgramFiles(x86)}
+  $found = @{}
+  foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run') {
+    $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    if (-not $p) { continue }
+    foreach ($n in @($p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' })) {
+      $cmd = [Environment]::ExpandEnvironmentVariables([string]$n.Value)
+      $exe = $null
+      if ($cmd -match '^\s*"([^"]+\.exe)"') { $exe = $Matches[1] } elseif ($cmd -match '^\s*([^"\s][^"]*?\.exe)') { $exe = $Matches[1] }
+      if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { continue }
+      if (-not ($exe.StartsWith($pf + '\', [StringComparison]::OrdinalIgnoreCase) -or $exe.StartsWith($pf86 + '\', [StringComparison]::OrdinalIgnoreCase))) { continue }
+      if ($exe -match '(?i)(onedrive|\\edge|teams|spotify|steam|discord|adobe|java|vmware|virtualbox|anydesk|teamviewer)') { continue }
+      try { $folder = Resolve-SgAppFolder $exe } catch { continue }
+      $sig = Get-AuthenticodeSignature -LiteralPath $exe
+      if ($sig.Status -ne 'Valid') { continue }
+      $rule = ConvertTo-SgRulePath $folder
+      if (-not $found.ContainsKey($rule)) {
+        $found[$rule] = [pscustomobject]@{ Name = ('{0} (starts with Windows)' -f $n.Name); Exe = $exe; Folder = $folder; RulePath = $rule
+                                           Publisher = ($sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+).*$', '$1') }
+      }
+    }
+  }
+  return @($found.Values | Sort-Object RulePath)
+}
+
+Export-ModuleMember -Function Remove-SgUserPolicies, Get-SgConfig, Save-SgConfig, Build-SgAppLockerXml, Invoke-SgApply, Get-SgStudyUsers, Write-SgLog, Get-SgProp, Test-SgScope, Set-SgAppLocker,
+  Add-SgUrl, Remove-SgUrl, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
+  Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id

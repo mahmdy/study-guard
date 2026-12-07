@@ -533,7 +533,7 @@ TEMPLATES = {
   </div>
   {{ who(none) }}
   <div><button class="primary" type="submit">Allow Windows app</button></div>
-  {% else %}<div class="empty" style="padding:0">No more Windows apps are available to allow. Press "Refresh list" if you just installed one.</div>{% endif %}
+  {% else %}<div class="empty" style="padding:0">No more Windows apps are available to allow. Press "Refresh list" if you just installed one.{% if store_stats.get('packages') is not none %} <span class="note">(The last scan looked at {{ store_stats.get('packages') }} Windows packages: {{ store_stats.get('considered') }} could be considered, {{ store_stats.get('unreadable') }} could not be read{% if store_stats.get('error') %}; error: {{ store_stats.get('error') }}{% endif %}.)</span>{% endif %}</div>{% endif %}
   <p class="note" style="margin:0">Windows apps (Photos, Notepad, Camera, Clock ...) come from the Microsoft Store and are allowed as a whole app, not by file: their program files carry no signature of their own, so they cannot be added in the box above. Store tools, Terminal, Xbox, installers and other risky apps are not offered.</p>
 </form>
 <form class="inline" method="post" action="/manage/act" style="margin-top:8px"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="scan"><button class="sm quiet" type="submit">Refresh list of installed programs</button></form>

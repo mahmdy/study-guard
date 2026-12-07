@@ -717,6 +717,12 @@ def installed_store():
     return _clean_list(_scan_file().get('store_apps'))
 
 
+def installed_store_stats():
+    """What the last Windows-app scan saw (so an empty list can be explained)."""
+    s = _scan_file().get('store_stats')
+    return {k: str(v)[:160] for k, v in s.items()} if isinstance(s, dict) else {}
+
+
 def installed_skipped():
     """Installed programs that are NOT offered, with the reason (so a parent knows why something is missing)."""
     return [dict(name=str(s.get('name', ''))[:80], reason=str(s.get('reason', ''))[:120]) for s in _as_list(_scan_file().get('skipped')) if isinstance(s, dict) and s.get('name')]
@@ -772,7 +778,7 @@ def manage():
                    label=STATUS_TEXT.get(r['status'], r['status']), message=r['message'] or '') for r in sg_requests.recent(con, 10)]
     left = max(0, int(session.get('manage_until', 0) - time.time()))
     fl = session.pop('flash', None)
-    return render_template('manage.html', kids=kids, urls=urls, apps=apps, cands=cands, store=store, skipped=skipped, generated=generated, recent=recent,
+    return render_template('manage.html', kids=kids, urls=urls, apps=apps, cands=cands, store=store, store_stats=installed_store_stats(), skipped=skipped, generated=generated, recent=recent,
                            pending=sg_requests.pending_count(con), minutes_left=(left + 59) // 60, flash=fl)
 
 

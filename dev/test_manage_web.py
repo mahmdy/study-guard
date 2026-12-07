@@ -93,6 +93,16 @@ check('program picker hides already-allowed programs', 'Audacity' in h and 'Alre
 check('Windows-app picker offers Photos, hides Calculator (already allowed)', 'value="b1b2c3d4e5f6">Photos<' in h and 'value="1f1f1f1f1f1f"' not in h)
 check('"not offered, and why" list is shown', 'Some Unsigned Tool' in h and 'not digitally signed' in h)
 check('children names offered in the who-picker', 'value="sara-study"' in h)
+# when nothing can be offered, the page says what the last scan saw (so an empty list can be explained)
+_scan = json.load(open(sg_web.INSTALLED_LIST))
+_keep = (_scan['store_apps'], _scan.get('store_stats'))
+_scan['store_apps'] = []
+_scan['store_stats'] = {'packages': 183, 'considered': 32, 'unreadable': 5, 'offered': 0, 'error': ''}
+json.dump(_scan, open(sg_web.INSTALLED_LIST, 'w'))
+h2 = get('/manage')
+check('empty Windows-app list explains what the scan saw', 'No more Windows apps are available' in h2 and 'looked at 183 Windows packages' in h2 and '5 could not be read' in h2 and 'value="b1b2c3d4e5f6"' not in h2)
+_scan['store_apps'], _scan['store_stats'] = _keep[0], _keep[1]
+json.dump({k: v for k, v in _scan.items() if v is not None}, open(sg_web.INSTALLED_LIST, 'w'))
 
 # --- websites
 post('/manage/act', action='url_add', pattern='HTTPS://School.Example.com/', name='School', who='all')

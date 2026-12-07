@@ -548,25 +548,43 @@ function Get-SgAppxFriendlyName([string]$PackageName, [string]$Family = '') {
   return $spaced
 }
 
+# The programs a package declares. Read from AppxManifest.xml in the package folder, because the background service (SYSTEM) has no Store apps
+# registered for itself, so Get-AppxPackageManifest fails there; the cmdlet is only the fallback.
+function Get-SgAppxApplications($Pkg) {
+  try {
+    $mf = Join-Path ([string]$Pkg.InstallLocation) 'AppxManifest.xml'
+    if (Test-Path -LiteralPath $mf) {
+      $x = [xml](Get-Content -LiteralPath $mf -Raw -ErrorAction Stop)
+      $a = @($x.Package.Applications.Application | Where-Object { $_ })
+      if ($a.Count) { return $a }
+    }
+  } catch { }
+  try { return @((Get-AppxPackageManifest -Package $Pkg -ErrorAction Stop).Package.Applications.Application | Where-Object { $_ }) } catch { return @() }
+}
+
 # Packaged apps a parent could reasonably allow: store-signed, launchable (has a program in its manifest), not a risky tool.
 function Get-SgInstalledAppx {
   [CmdletBinding()]
   param([switch]$IncludeRisky)
   $cfg = $null; try { if (Test-Path $script:SgCfgPath) { $cfg = Get-SgConfig } } catch { }
-  $pk = @()
-  try { $pk = @(Get-AppxPackage -AllUsers -ErrorAction Stop) } catch { $pk = @(Get-AppxPackage -ErrorAction SilentlyContinue) }   # -AllUsers needs administrator
+  $pk = @(); $listErr = ''
+  try { $pk = @(Get-AppxPackage -AllUsers -ErrorAction Stop) } catch { $listErr = $_.Exception.Message; $pk = @(Get-AppxPackage -ErrorAction SilentlyContinue) }   # -AllUsers needs administrator
   $out = @{}
   $script:SgStartNames = @{}
+  $script:SgAppxStats = [pscustomobject]@{ packages = $pk.Count; considered = 0; unreadable = 0; offered = 0; error = $listErr }
   try { foreach ($sa in @(Get-StartApps -ErrorAction Stop)) { if ($sa.AppID -match '^([^!]+)!') { $script:SgStartNames[$Matches[1]] = [string]$sa.Name } } } catch { }
   foreach ($p in $pk) {
     if ($p.IsFramework -or $p.IsResourcePackage -or $p.IsBundle -or [string]$p.SignatureKind -ne 'Store') { continue }
     if (-not $IncludeRisky -and $p.Name -match $script:SgAppxRisky) { continue }
     if ($out.ContainsKey($p.Name)) { continue }
-    $apps = @(); try { $apps = @((Get-AppxPackageManifest -Package $p -ErrorAction Stop).Package.Applications.Application) } catch { continue }
+    $script:SgAppxStats.considered++
+    $apps = @(Get-SgAppxApplications $p)
+    if (-not $apps.Count) { $script:SgAppxStats.unreadable++; continue }
     if (-not @($apps | Where-Object { $_.Executable }).Count) { continue }
     $allowed = [bool](@($cfg.appx | Where-Object { $_.product -eq $p.Name -and (Get-SgProp $_ 'enabled' $true) }).Count)
     $out[$p.Name] = [pscustomobject]@{ Id = (Get-SgSha1Id $p.Name); Name = (Get-SgAppxFriendlyName $p.Name ([string]$p.PackageFamilyName)); Product = [string]$p.Name; Publisher = [string]$p.Publisher; Allowed = $allowed }
   }
+  $script:SgAppxStats.offered = $out.Count
   return @($out.Values | Sort-Object Name)
 }
 
@@ -728,17 +746,19 @@ function Get-SgInstalledPrograms {
 function Write-SgInstalledPrograms {
   $list = @(Get-SgInstalledPrograms)
   $skipped = @($script:SgSkipped | Sort-Object name -Unique | Select-Object -First 40)
-  $store = @(); try { $store = @(Get-SgInstalledAppx) } catch { Write-SgLog "windows-app scan failed: $($_.Exception.Message)" }
+  $store = @(); $stats = [pscustomobject]@{ packages = 0; considered = 0; unreadable = 0; offered = 0; error = '' }
+  try { $store = @(Get-SgInstalledAppx); $stats = $script:SgAppxStats } catch { $stats.error = $_.Exception.Message; Write-SgLog "windows-app scan failed: $($_.Exception.Message)" }
   $dir = Join-Path $script:SgRoot 'control'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $out = [pscustomobject]@{ generated = (Get-Date).ToString('s'); programs = @($list | ForEach-Object {
     [pscustomobject]@{ id = $_.Id; name = $_.Name; exe = $_.Exe; publisher = $_.Publisher; signature = $_.Signature; allowed = $_.Allowed; suite = $_.Suite } })
     store_apps = @($store | ForEach-Object { [pscustomobject]@{ id = $_.Id; name = $_.Name; product = $_.Product; publisher = $_.Publisher; allowed = $_.Allowed } })
+    store_stats = $stats
     skipped = @($skipped | ForEach-Object { [pscustomobject]@{ name = $_.name; reason = $_.reason } }) }
   $tmp = Join-Path $dir 'installed_programs.json.tmp'
   ($out | ConvertTo-Json -Depth 5) | Set-Content -Path $tmp -Encoding UTF8
   Move-Item -Path $tmp -Destination (Join-Path $dir 'installed_programs.json') -Force
-  Write-SgLog "installed-program list refreshed ($($list.Count) programs, $($store.Count) Windows apps)"
+  Write-SgLog "installed-program list refreshed ($($list.Count) programs, $($store.Count) Windows apps; Store packages seen $($stats.packages), unreadable $($stats.unreadable)$(if ($stats.error) { ', list error: ' + $stats.error }))"
 }
 
 # Programs Windows starts for every user at sign-in (audio and touchpad helpers and the like). Children's accounts must be

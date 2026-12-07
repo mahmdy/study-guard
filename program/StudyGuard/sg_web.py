@@ -673,7 +673,8 @@ def settings():
 # recorder (the privileged part) validates and applies it, exactly like the Manager on the laptop does.
 INSTALLED_LIST = os.path.join(os.path.dirname(sg.CONTROL_DB), 'installed_programs.json')
 MANAGE_WINDOW = 15 * 60
-MANAGE_ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope', 'scan')
+MANAGE_ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
+                  'appx_add', 'appx_toggle', 'appx_remove', 'appx_scope', 'scan')
 STATUS_TEXT = {'pending': 'Waiting', 'running': 'Applying', 'done': 'Done', 'failed': 'Not applied'}
 
 
@@ -686,19 +687,39 @@ def manage_open():
     return session.get('manage_until', 0) > time.time()
 
 
-def installed_programs():
-    """Programs found on this computer that could be allowed (written by the recorder; only a hint, the applier re-checks)."""
+def _scan_file():
     try:
         with open(INSTALLED_LIST, 'r', encoding='utf-8-sig') as f:
             data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except Exception:
-        return [], ''
-    progs = data.get('programs') or []
-    if isinstance(progs, dict):
-        progs = [progs]
-    out = [p for p in progs if isinstance(p, dict) and re.fullmatch(r'[0-9a-f]{12}', str(p.get('id', ''))) and p.get('name')]
+        return {}
+
+
+def _as_list(v):
+    return [v] if isinstance(v, dict) else (v if isinstance(v, list) else [])
+
+
+def _clean_list(items):
+    out = [p for p in _as_list(items) if isinstance(p, dict) and re.fullmatch(r'[0-9a-f]{12}', str(p.get('id', ''))) and p.get('name')]
     out.sort(key=lambda p: str(p['name']).lower())
-    return out, str(data.get('generated', ''))
+    return out
+
+
+def installed_programs():
+    """Programs found on this computer that could be allowed (written by the recorder; only a hint, the applier re-checks)."""
+    data = _scan_file()
+    return _clean_list(data.get('programs')), str(data.get('generated', ''))
+
+
+def installed_store():
+    """Windows (Store) apps found on this computer, such as Photos (same rules: only a hint)."""
+    return _clean_list(_scan_file().get('store_apps'))
+
+
+def installed_skipped():
+    """Installed programs that are NOT offered, with the reason (so a parent knows why something is missing)."""
+    return [dict(name=str(s.get('name', ''))[:80], reason=str(s.get('reason', ''))[:120]) for s in _as_list(_scan_file().get('skipped')) if isinstance(s, dict) and s.get('name')]
 
 
 def scope_text(scope):
@@ -737,15 +758,21 @@ def manage():
     for a in c.get('apps', []):
         sc = a.get('scope', 'all')
         apps.append(dict(name=a.get('name', ''), exe=a.get('exe', ''), enabled=bool(a.get('enabled', True)), suite=bool(a.get('suite')),
-                         scope=scope_text(sc), who=scope_set(sc), custom=bool(a.get('custom'))))
+                         scope=scope_text(sc), who=scope_set(sc), custom=bool(a.get('custom')), kind='app'))
+    for a in c.get('appx', []):                           # Windows (Store) apps: Calculator, Photos ...
+        sc = a.get('scope', 'all')
+        apps.append(dict(name=a.get('name', ''), exe='Windows app', enabled=bool(a.get('enabled', True)), suite=False,
+                         scope=scope_text(sc), who=scope_set(sc), custom=bool(a.get('custom')), kind='appx'))
     cands, generated = installed_programs()
     cands = [p for p in cands if not p.get('allowed') and not p.get('suite')]
+    store = [p for p in installed_store() if not p.get('allowed')]
+    skipped = installed_skipped()
     con = cdb()
     recent = [dict(id=r['id'], ts=r['ts'], who=r['who'], text=sg_requests.describe(r['action'], r['payload']), status=r['status'],
                    label=STATUS_TEXT.get(r['status'], r['status']), message=r['message'] or '') for r in sg_requests.recent(con, 10)]
     left = max(0, int(session.get('manage_until', 0) - time.time()))
     fl = session.pop('flash', None)
-    return render_template('manage.html', kids=kids, urls=urls, apps=apps, cands=cands, generated=generated, recent=recent,
+    return render_template('manage.html', kids=kids, urls=urls, apps=apps, cands=cands, store=store, skipped=skipped, generated=generated, recent=recent,
                            pending=sg_requests.pending_count(con), minutes_left=(left + 59) // 60, flash=fl)
 
 
@@ -800,8 +827,14 @@ def manage_act():
             flash('err', 'That program is not on the list any more. Press "Refresh list of installed programs" and try again.')
             return redirect('/manage')
         p = {'id': cand['id'], 'name': f.get('name', '') or cand['name'], 'scope': scope}
-    elif action in ('app_toggle', 'app_remove', 'app_scope'):
-        known = {a.get('name') for a in cfg().get('apps', [])}
+    elif action == 'appx_add':
+        cand = {x['id']: x for x in installed_store()}.get(f.get('id', ''))
+        if not cand:
+            flash('err', 'That Windows app is not on the list any more. Press "Refresh list of installed programs" and try again.')
+            return redirect('/manage')
+        p = {'id': cand['id'], 'name': f.get('name', '') or cand['name'], 'scope': scope}
+    elif action in ('app_toggle', 'app_remove', 'app_scope', 'appx_toggle', 'appx_remove', 'appx_scope'):
+        known = {a.get('name') for a in cfg().get('appx' if action.startswith('appx') else 'apps', [])}
         if f.get('name', '') not in known:
             flash('err', 'That program is not on the list any more. The page was refreshed.')
             return redirect('/manage')

@@ -66,8 +66,9 @@ browsing time, every page visited, sign-ins; switch between the study and the fr
 
 **Manage** (dashboard, parents only) - allow or stop **websites** and **programs**, for all children or for chosen ones. For safety it asks for your
 password again, stays open 15 minutes, and cannot change anything by itself: it sends a request that the laptop's recorder checks and applies within seconds.
-Programs are picked from the list of what is installed (never typed as a file path). The same thing is available on the laptop itself: the **Study Guard Manager**
-desktop shortcut (administrator account).
+Programs are picked from the list of what is installed (never typed as a file path). **Windows apps from the Store (Photos, Notepad, Camera, Clock ...)** have their own
+box, because they are allowed as a whole app, not by file. Below the lists, "installed but not offered" says why a program is missing (not signed, not in `C:\Program Files`, risky type).
+The same thing is available on the laptop itself: the **Study Guard Manager** desktop shortcut (administrator account): *Add program* and *Add Windows app*.
 
 **Free time** - on the dashboard: extend a child's evening (+15 min, +30 min, +1 hour), cancel an extension, or change the hours (Settings).
 
@@ -85,7 +86,8 @@ desktop shortcut (administrator account).
 | Problem | What to do |
 |---|---|
 | A child cannot open a website they need | Dashboard > Manage > Allow a new website. Some sites sign in through a second address: allow that too. |
-| A program does not start | Dashboard > Manage > Programs (it must be installed **for all users**, in `C:\Program Files`, and be digitally signed). |
+| A program does not start | Dashboard > Manage > Programs (it must be installed **for all users**, in `C:\Program Files`, and be digitally signed). A Windows app such as Photos: Manage > "Allow a Windows app". |
+| "This executable is not signed" | Windows (Store) apps are signed as a package, not file by file: use **Allow a Windows app** (dashboard) or **Add Windows app** (Manager), not a file path under `C:\Program Files\WindowsApps`. |
 | Dashboard shows a yellow "cannot read its settings" banner | Study Guard Manager on the laptop > Status > Re-apply everything now |
 | Dashboard does not open | Is the laptop on and awake, on the home network, at the address shown in the summary? Add the `:8443`. |
 | You need every restriction off for a while | `Disable-StudyGuard.ps1` (administrator PowerShell). Back on: `Enable-StudyGuard.ps1`. Add `-DryRun` first to see what it does. |

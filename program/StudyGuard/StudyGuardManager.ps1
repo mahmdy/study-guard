@@ -103,8 +103,8 @@ $tp1 = New-Object System.Windows.Forms.TabPage 'Programs'; $tp2 = New-Object Sys
 $tabs.TabPages.AddRange(@($tp1, $tp2, $tp3))
 
 $lvApps = New-ListView @('Program', 'File', 'Who can use it', 'Status') @(0.30, 0.20, 0.32, 0.18)
-$bAddApp = New-Button 'Add program...' 150; $bToggle = New-Button 'Turn off / on'; $bScopeApp = New-Button 'Change who...'; $bDelApp = New-Button 'Remove' 100
-New-TabLayout $tp1 $lvApps @($bAddApp, $bToggle, $bScopeApp, $bDelApp) 'Only programs installed for all users (inside C:\Program Files) can be added. Windows tools such as Command Prompt, PowerShell, Settings and Microsoft Edge stay blocked for study accounts.'
+$bAddApp = New-Button 'Add program...' 150; $bAddAppx = New-Button 'Add Windows app...' 170; $bToggle = New-Button 'Turn off / on'; $bScopeApp = New-Button 'Change who...'; $bDelApp = New-Button 'Remove' 100
+New-TabLayout $tp1 $lvApps @($bAddApp, $bAddAppx, $bToggle, $bScopeApp, $bDelApp) 'Programs: only ones installed for all users (inside C:\Program Files) and digitally signed can be added. Windows apps from the Store (Photos, Notepad, Camera ...) are added with "Add Windows app". Command Prompt, PowerShell, Settings and Microsoft Edge stay blocked for study accounts.'
 
 $lvUrls = New-ListView @('Website address', 'Name', 'Who can use it', 'On the start page') @(0.32, 0.24, 0.26, 0.18)
 $bAddUrl = New-Button 'Add website...' 150; $bScopeUrl = New-Button 'Change who...'; $bDelUrl = New-Button 'Remove' 100
@@ -138,8 +138,8 @@ function Refresh-Lists {
   }
   foreach ($x in @($cfg.appx | Where-Object { $_ })) {
     $st = 'Allowed'; if (-not (Get-SgProp $x 'enabled' $true)) { $st = 'Turned off' }
-    $it = New-Object System.Windows.Forms.ListViewItem($x.name); [void]$it.SubItems.Add('(Windows app)'); [void]$it.SubItems.Add((Format-Scope (Get-SgProp $x 'scope' 'all'))); [void]$it.SubItems.Add($st + ' (fixed)')
-    $it.Tag = $null; $it.ForeColor = [System.Drawing.Color]::DimGray; [void]$lvApps.Items.Add($it)
+    $it = New-Object System.Windows.Forms.ListViewItem($x.name); [void]$it.SubItems.Add('(Windows app)'); [void]$it.SubItems.Add((Format-Scope (Get-SgProp $x 'scope' 'all'))); [void]$it.SubItems.Add($st)
+    $it.Tag = 'appx:' + $x.name; if ($st -ne 'Allowed') { $it.ForeColor = [System.Drawing.Color]::Gray }; [void]$lvApps.Items.Add($it)
   }
   $lvUrls.Items.Clear()
   foreach ($u in @($cfg.urls)) {
@@ -163,10 +163,42 @@ function Apply-Now {
 
 function Selected-Tag($lv) { if ($lv.SelectedItems.Count -eq 0) { Show-Error 'Select a row first.'; return $null }; return $lv.SelectedItems[0].Tag }
 
+# Windows (Store) apps such as Photos: a list of what is installed; allowed as a whole app, not by file
+function Select-AppxCandidate {
+  $cands = @(Get-SgInstalledAppx | Where-Object { -not $_.Allowed })
+  if (-not $cands.Count) { Show-Info 'No more Windows apps are available to allow. (Store tools, Terminal, Xbox, installers and other risky apps are never offered.)'; return $null }
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'Add a Windows app'; $f.ClientSize = New-Object System.Drawing.Size(420, 380); $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+  $lbl = New-Object System.Windows.Forms.Label; $lbl.Text = 'Choose the Windows app to allow for study accounts:'; $lbl.Location = '16,12'; $lbl.AutoSize = $true
+  $lb = New-Object System.Windows.Forms.ListBox; $lb.Location = '16,40'; $lb.Size = '388,280'; $lb.DisplayMember = 'Name'
+  foreach ($c in $cands) { [void]$lb.Items.Add($c) }
+  if ($lb.Items.Count) { $lb.SelectedIndex = 0 }
+  $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Allow'; $ok.Location = '232,332'; $ok.Size = '80,32'; $ok.DialogResult = 'OK'
+  $cn = New-Object System.Windows.Forms.Button; $cn.Text = 'Cancel'; $cn.Location = '320,332'; $cn.Size = '80,32'; $cn.DialogResult = 'Cancel'
+  $f.AcceptButton = $ok; $f.CancelButton = $cn; $f.Controls.AddRange(@($lbl, $lb, $ok, $cn))
+  if ($f.ShowDialog() -ne 'OK' -or -not $lb.SelectedItem) { return $null }
+  return $lb.SelectedItem
+}
+function Add-AppxFlow($cand) {
+  $name = [Microsoft.VisualBasic.Interaction]::InputBox('Name to show in the list:', 'Study Guard Manager', $cand.Name)
+  if (-not $name) { return }
+  $sc = Select-Scope 'all'; if ($null -eq $sc) { return }
+  Add-SgAppx -Product $cand.Product -Name $name -Scope $sc
+  Apply-Now
+}
+$bAddAppx.Add_Click({
+  try { $c = Select-AppxCandidate; if ($c) { Add-AppxFlow $c } } catch { Show-Error $_.Exception.Message }
+})
 $bAddApp.Add_Click({
   $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Title = 'Choose the program to allow'; $dlg.Filter = 'Programs (*.exe)|*.exe'; $dlg.InitialDirectory = $env:ProgramFiles
   if ($dlg.ShowDialog() -ne 'OK') { return }
   try {
+    if ($dlg.FileName -match '(?i)\\WindowsApps\\') {            # a Store app (for example Photos.exe): allow the package, files in it carry no signature
+      $pk = Find-SgAppxForPath $dlg.FileName
+      if (-not $pk) { Show-Error 'This looks like a Windows (Store) app, but it is not one that can be allowed (or it is a risky tool). Use "Add Windows app" to see the ones that can.'; return }
+      if (-not (Ask-Yes ("This is the Windows app '{0}' (package {1}).`n`nWindows apps are allowed as a whole app, not by file.`nAllow it for study accounts?" -f $pk.Name, $pk.Product))) { return }
+      Add-AppxFlow $pk; return
+    }
     $plan = Get-SgAppPlan -ExePath $dlg.FileName
     if ($plan.Signature -ne 'Valid') { Show-Error ("This program is not digitally signed ({0}).`nFor safety it cannot be added from here." -f $plan.Signature); return }
     $msg = ("Allow this program for study accounts?`n`nName: {0}`nFile: {1}`nPublisher: {2}`nSignature: {3}`n`nEverything inside this folder will be allowed to run:`n{4}" -f $plan.Name, $plan.FileName, $plan.Signer, $plan.Signature, $plan.Folder)
@@ -180,19 +212,24 @@ $bAddApp.Add_Click({
 })
 $bToggle.Add_Click({
   $k = Selected-Tag $lvApps; if (-not $k) { return }
-  $cur = (Get-SgConfig).apps | Where-Object { $_.name -eq $k }
-  try { Set-SgAppEnabled -Name $k -Enabled (-not (Get-SgProp $cur 'enabled' $true)); Apply-Now } catch { Show-Error $_.Exception.Message }
+  try {
+    if ($k -like 'appx:*') { $n = $k.Substring(5); $cur = (Get-SgConfig).appx | Where-Object { $_.name -eq $n }; Set-SgAppxEnabled -Name $n -Enabled (-not (Get-SgProp $cur 'enabled' $true)) }
+    else { $cur = (Get-SgConfig).apps | Where-Object { $_.name -eq $k }; Set-SgAppEnabled -Name $k -Enabled (-not (Get-SgProp $cur 'enabled' $true)) }
+    Apply-Now
+  } catch { Show-Error $_.Exception.Message }
 })
 $bScopeApp.Add_Click({
   $k = Selected-Tag $lvApps; if (-not $k) { return }
-  $cur = ((Get-SgConfig).apps | Where-Object { $_.name -eq $k }).scope
+  $isX = ($k -like 'appx:*'); $n = $k; if ($isX) { $n = $k.Substring(5) }
+  if ($isX) { $cur = ((Get-SgConfig).appx | Where-Object { $_.name -eq $n }).scope } else { $cur = ((Get-SgConfig).apps | Where-Object { $_.name -eq $n }).scope }
   $sc = Select-Scope $cur; if ($null -eq $sc) { return }
-  try { Set-SgItemScope -Kind app -Key $k -Scope $sc; Apply-Now } catch { Show-Error $_.Exception.Message }
+  try { if ($isX) { Set-SgItemScope -Kind appx -Key $n -Scope $sc } else { Set-SgItemScope -Kind app -Key $n -Scope $sc }; Apply-Now } catch { Show-Error $_.Exception.Message }
 })
 $bDelApp.Add_Click({
   $k = Selected-Tag $lvApps; if (-not $k) { return }
-  if (-not (Ask-Yes "Remove '$k' from the allowed programs?`n(Office programs are turned off instead of deleted.)")) { return }
-  try { Remove-SgApp -Name $k; Apply-Now } catch { Show-Error $_.Exception.Message }
+  $isX = ($k -like 'appx:*'); $n = $k; if ($isX) { $n = $k.Substring(5) }
+  if (-not (Ask-Yes "Remove '$n' from the allowed programs?`n(Office programs are turned off instead of deleted. Nothing is uninstalled.)")) { return }
+  try { if ($isX) { Remove-SgAppx -Name $n } else { Remove-SgApp -Name $n }; Apply-Now } catch { Show-Error $_.Exception.Message }
 })
 $bAddUrl.Add_Click({
   $addr = [Microsoft.VisualBasic.Interaction]::InputBox("Website address to allow (for example: school.example.com):", 'Add website', '')

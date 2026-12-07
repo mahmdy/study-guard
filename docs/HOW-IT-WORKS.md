@@ -67,6 +67,11 @@ The service account can read telemetry and `config.json`, write only `control\` 
    (`control\installed_programs.json`) is only a hint: a forged file cannot allow anything the scan would not.
 4. The result is written back (`done` / `failed` + message) and to the audit log; the page refreshes itself while requests are waiting.
 
+**Windows (Store / packaged) apps** such as Photos use separate actions (`appx_add`, `appx_toggle`, `appx_remove`, `appx_scope`) and AppLocker *Appx* publisher rules
+(`config.json` -> `appx`: package name + publisher), not file-path rules: the `.exe` files inside `C:\Program Files\WindowsApps\<package>` carry no signature of their own (the
+package is signed), so they can never pass the "signed program" check. `Get-SgInstalledAppx` lists Store-signed, launchable packages (it needs administrator rights for all users, so the recorder
+runs it) and leaves out frameworks, runtimes and risky tools (Terminal, Store, installers, Xbox, remote access, Linux, coding agents). The publisher is always read from Windows, never from the request.
+
 ## `config.json`
 
 `mode` (`audit` records what would be blocked, `enforce` blocks) - `parents` (local accounts allowed to run everything) - `dashboard_logins` (names that may sign in to the dashboard) -
@@ -116,6 +121,7 @@ Needs `pip install flask werkzeug`. Open `http://127.0.0.1:18555`. Nothing here 
 - Python installer: do not pass `TargetDir` with spaces unquoted (it installed into `C:\Program`, a hijack risk).
 - PowerShell variable names are **case-insensitive**: a parameter `$A` and a loop variable `$a` are the same variable. Also avoid the reserved `$args`, `$home`, `$host`.
 - `powershell -File x.ps1 -Names a,b` delivers `a,b` as ONE string: split on commas yourself.
+- Store apps (Photos ...) show "not signed" when picked as a file: they are allowed by package (Appx publisher rule), not by path.
 - Startup programs (audio, touchpad, vendor updaters) are blocked for the children unless allowed, and produce an error at every sign-in: the setup scans for them.
 
 ## Known limits

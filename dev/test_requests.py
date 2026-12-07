@@ -26,6 +26,16 @@ raises('app id short', lambda: R.validate('app_add', {'id': 'abc', 'name': 'x'},
 check('app add', R.validate('app_add', {'id': 'a1b2c3d4e5f6', 'name': ' Zoom  ', 'scope': 'all'}, U) == {'id': 'a1b2c3d4e5f6', 'name': 'Zoom', 'scope': 'all'})
 raises('toggle noname', lambda: R.validate('app_toggle', {'enabled': True}, U))
 check('toggle', R.validate('app_toggle', {'name': 'Word', 'enabled': 0}, U) == {'name': 'Word', 'enabled': False})
+# Windows (Store) apps such as Photos
+check('appx add', R.validate('appx_add', {'id': 'b1b2c3d4e5f6', 'name': ' Photos ', 'scope': ['SARA-STUDY']}, U) == {'id': 'b1b2c3d4e5f6', 'name': 'Photos', 'scope': ['sara-study']})
+raises('appx id as a package name', lambda: R.validate('appx_add', {'id': 'Microsoft.Windows.Photos', 'name': 'x'}, U))
+raises('appx id as a path', lambda: R.validate('appx_add', {'id': 'C:\\Program Files\\WindowsApps\\x', 'name': 'x'}, U))
+check('appx toggle', R.validate('appx_toggle', {'name': 'Photos', 'enabled': 1}, U) == {'name': 'Photos', 'enabled': True})
+check('appx scope', R.validate('appx_scope', {'name': 'Photos', 'scope': 'all'}, U) == {'name': 'Photos', 'scope': 'all'})
+check('appx remove', R.validate('appx_remove', {'name': 'Photos'}, U) == {'name': 'Photos'})
+raises('appx remove without a name', lambda: R.validate('appx_remove', {}, U))
+raises('appx scope unknown child', lambda: R.validate('appx_scope', {'name': 'Photos', 'scope': ['mallory']}, U))
+check('appx describe', R.describe('appx_add', {'name': 'Photos'}) == 'Allow Windows app "Photos"' and 'Turn off Windows app' in R.describe('appx_toggle', {'name': 'P', 'enabled': False}))
 raises('unknown action', lambda: R.validate('format_c', {}, U))
 check('scan', R.validate('scan', {'junk': 1}, U) == {})
 # queue

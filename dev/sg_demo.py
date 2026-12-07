@@ -3,10 +3,13 @@ Run with SG_TELEMETRY_DB and SG_CONTROL_DB pointing at a scratch folder."""
 import datetime as dt
 import os
 import random
+import secrets
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _here)                                                   # when this file sits next to sg_common.py
+sys.path.insert(0, os.path.join(_here, '..', 'program', 'StudyGuard'))      # when it sits in dev/ (this repository)
 import sg_common as sg  # noqa: E402
 
 assert 'demo' in sg.TELEMETRY_DB.lower() and 'demo' in sg.CONTROL_DB.lower(), 'refusing to touch non-demo databases'
@@ -125,7 +128,7 @@ t.executemany('INSERT OR IGNORE INTO events(ts,user,kind,detail,severity) VALUES
 t.commit()
 
 from werkzeug.security import generate_password_hash  # noqa: E402
-pw = 'preview-only-' + str(random.randint(1000, 9999))
+pw = secrets.token_urlsafe(12)       # a throwaway login for the scratch database, generated fresh on every run
 c.execute('DELETE FROM users')
 c.execute('INSERT INTO users(name,pw_hash,display) VALUES(?,?,?)', ('demo', generate_password_hash(pw), 'Demo parent'))
 for ch in cfg['children']:

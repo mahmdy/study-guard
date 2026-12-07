@@ -494,17 +494,17 @@ TEMPLATES = {
   <thead><tr><th>Program</th><th>Status</th><th>Who may use it</th><th>Change</th></tr></thead><tbody>
   {% for a in apps %}
   <tr>
-    <td class="who">{{ a.name }}<span class="sub">{% if a.suite %}Microsoft Office{% else %}{{ a.exe }}{% endif %}</span></td>
+    <td class="who">{{ a.name }}<span class="sub">{% if a.suite %}Microsoft Office{% elif a.kind == 'appx' %}Windows app{% else %}{{ a.exe }}{% endif %}</span></td>
     <td><span class="chip {{ 'on' if a.enabled else 'off' }}"><i></i>{{ 'Allowed' if a.enabled else 'Turned off' }}</span></td>
     <td>{{ a.scope }}</td>
     <td><div class="acts">
-      <form method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="app_toggle"><input type="hidden" name="name" value="{{ a.name }}"><input type="hidden" name="enabled" value="{{ '0' if a.enabled else '1' }}">
+      <form method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="{{ a.kind }}_toggle"><input type="hidden" name="name" value="{{ a.name }}"><input type="hidden" name="enabled" value="{{ '0' if a.enabled else '1' }}">
         <button class="sm" type="submit">{{ 'Turn off' if a.enabled else 'Turn on' }}</button></form>
       <details class="pop-d"><summary class="sm">Change who</summary>
-        <form class="pop" method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="app_scope"><input type="hidden" name="name" value="{{ a.name }}">
+        <form class="pop" method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="{{ a.kind }}_scope"><input type="hidden" name="name" value="{{ a.name }}">
           {{ who(a.who) }}<div><button class="primary" type="submit">Save</button></div></form></details>
       {% if not a.suite %}<details class="pop-d"><summary class="sm quiet">Remove</summary>
-        <form class="pop" method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="app_remove"><input type="hidden" name="name" value="{{ a.name }}">
+        <form class="pop" method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="{{ a.kind }}_remove"><input type="hidden" name="name" value="{{ a.name }}">
           <span>Remove <strong>{{ a.name }}</strong> from the allowed list? It is not uninstalled.</span><div><button class="sm danger" type="submit">Yes, remove it</button></div></form></details>{% endif %}
     </div></td>
   </tr>
@@ -520,10 +520,26 @@ TEMPLATES = {
   </div>
   {{ who(none) }}
   <div><button class="primary" type="submit">Allow program</button></div>
-  {% else %}<div class="empty" style="padding:0">No other safe, digitally signed programs were found. Install the program on the laptop first, then press "Refresh list".</div>{% endif %}
-  <p class="note" style="margin:0">Only programs that are already installed, digitally signed and not on the risky list (browsers, command lines, remote-control and VPN tools, and so on) are offered.{% if generated %} List updated {{ generated.replace('T', ' ') }}.{% endif %}</p>
+  {% else %}<div class="empty" style="padding:0">No other safe, digitally signed programs were found on the laptop. Install the program for all users first, then press "Refresh list". For Windows apps such as Photos, use the box below.</div>{% endif %}
+  <p class="note" style="margin:0">Only programs that are already installed in C:\\Program Files, digitally signed and not on the risky list (browsers, command lines, remote-control and VPN tools, and so on) are offered.{% if generated %} List updated {{ generated.replace('T', ' ') }}.{% endif %}</p>
+</form>
+
+<form class="card addform" method="post" action="/manage/act" style="margin-top:14px">
+  <input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="appx_add">
+  <h3 style="margin:0">Allow a Windows app (for example Photos)</h3>
+  {% if store %}
+  <div class="f">
+    <label class="fl">Windows app<select name="id" required>{% for p in store %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></label>
+  </div>
+  {{ who(none) }}
+  <div><button class="primary" type="submit">Allow Windows app</button></div>
+  {% else %}<div class="empty" style="padding:0">No more Windows apps are available to allow. Press "Refresh list" if you just installed one.</div>{% endif %}
+  <p class="note" style="margin:0">Windows apps (Photos, Notepad, Camera, Clock ...) come from the Microsoft Store and are allowed as a whole app, not by file: their program files carry no signature of their own, so they cannot be added in the box above. Store tools, Terminal, Xbox, installers and other risky apps are not offered.</p>
 </form>
 <form class="inline" method="post" action="/manage/act" style="margin-top:8px"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="scan"><button class="sm quiet" type="submit">Refresh list of installed programs</button></form>
+{% if skipped %}<details class="tv" style="margin-top:10px"><summary>Installed on the laptop but not offered ({{ skipped|length }}) - and why</summary>
+  <table><thead><tr><th>Program</th><th>Why it is not offered</th></tr></thead><tbody>{% for s in skipped %}<tr><td>{{ s.name }}</td><td>{{ s.reason }}</td></tr>{% endfor %}</tbody></table>
+  <p class="note">A program that is not signed or not in C:\\Program Files cannot be allowed safely: a child could replace its files. Reinstall it for all users, or ask the vendor for a signed version.</p></details>{% endif %}
 
 <h2 class="sect">Recent requests</h2>
 <div class="card">{% if recent %}<ul class="list">{% for r in recent %}<li><span class="chip st-{{ r.status }}"><i></i>{{ r.label }}</span><span class="who">{{ r.who }}</span><span>{{ r.text }}</span>{% if r.message and r.status != 'done' %}<span class="note" style="margin:0">{{ r.message }}</span>{% endif %}<time>{{ r.ts|stamp }}</time></li>{% endfor %}</ul>{% else %}<div class="empty">No changes have been requested yet.</div>{% endif %}</div>

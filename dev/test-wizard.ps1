@@ -6,7 +6,7 @@ $template = Get-Content "$pkg\program\StudyGuard\config.default.json" -Raw | Con
 $presets  = Get-Content "$pkg\lib\presets.json" -Raw | ConvertFrom-Json
 $global:fail = 0
 function Check($n, $c, $x = '') { if (-not $c) { $global:fail++ }; Write-Host ('{0} {1} {2}' -f $(if ($c) { 'PASS' } else { 'FAIL' }), $n, $x) }
-function Run-Wizard([string[]]$answers, $net, $inUse) {
+function Run-Wizard([string[]]$answers, $net, $inUse, $store = @()) {
   $global:q = New-Object System.Collections.Queue; $answers | ForEach-Object { $global:q.Enqueue($_) }
   $global:asked = New-Object System.Collections.Generic.List[string]
   $ask = { param($p) if ($global:q.Count -eq 0) { throw "ran out of answers at: $p" }; $a = $global:q.Dequeue(); $global:asked.Add("$($p.Trim()) => $a"); return $a }
@@ -20,7 +20,7 @@ function Run-Wizard([string[]]$answers, $net, $inUse) {
   $helpers = @([pscustomobject]@{ Name='Realtek HD (starts with Windows)'; Exe='C:\Program Files\Realtek\Audio\x.exe'; Folder='C:\Program Files\Realtek'; RulePath='%PROGRAMFILES%\Realtek\*'; Publisher='Realtek' })
   $plan = { param($exe) [pscustomobject]@{ FileName = [IO.Path]::GetFileName($exe); RulePath = ('%PROGRAMFILES%\' + (Split-Path (Split-Path $exe -Parent) -Leaf) + '\*') } }
   $exists = { param($n) $n -eq 'taken' }
-  $r = Invoke-SetupWizard -Ask $ask -Template $template -Presets $presets -Net $net -InUse $inUse -Installed $installed -Helpers $helpers -PlanFn $plan -UserExists $exists -AdminAccount 'Dad' -OfficeDir 'C:\no\such\dir'
+  $r = Invoke-SetupWizard -Ask $ask -Template $template -Presets $presets -Net $net -InUse $inUse -Installed $installed -Helpers $helpers -PlanFn $plan -UserExists $exists -AdminAccount 'Dad' -OfficeDir 'C:\no\such\dir' -StoreApps $store
   if ($global:q.Count) { throw "unused answers left: $($global:q.ToArray() -join ' | ')" }
   return $r
 }
@@ -83,6 +83,27 @@ $a3 = @('', '10.0.0.1', '', '', 'n', '', 'Kim') + (@('') * 11) + @('none', '', '
 $r = Run-Wizard $a3 $null { param($ip) $false }
 $c = $r.Config
 Check 'manual network: suggestion 10.0.0.150, cidr 10.0.0.0/24' ($c.network.ip -eq '10.0.0.150' -and (@($c.web.allowed_cidrs) -join ',') -eq '10.0.0.0/24' -and $c.network.gateway -eq '10.0.0.1')
+
+Write-Host "`n######## SCENARIO 4: Windows (Store) apps are offered from what is installed (Photos, Camera ...)"
+$ms = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+$store = @(
+  [pscustomobject]@{ Name = 'Snipping Tool'; Product = 'Microsoft.ScreenSketch'; Publisher = $ms },
+  [pscustomobject]@{ Name = 'Photos'; Product = 'Microsoft.Windows.Photos'; Publisher = $ms },
+  [pscustomobject]@{ Name = 'Paint'; Product = 'Microsoft.Paint'; Publisher = $ms },
+  [pscustomobject]@{ Name = 'Notepad'; Product = 'Microsoft.WindowsNotepad'; Publisher = $ms },
+  [pscustomobject]@{ Name = 'Camera'; Product = 'Microsoft.WindowsCamera'; Publisher = $ms },
+  [pscustomobject]@{ Name = 'Calculator'; Product = 'Microsoft.WindowsCalculator'; Publisher = $ms })      # offered sorted by name: 1 Calculator 2 Camera 3 Notepad 4 Paint 5 Photos 6 Snipping Tool
+$a4 = @('n', '', 'n', '', 'Lina') + (@('') * 6) + @('2,5') + (@('') * 4) + @('none', '', 'y')
+$r = Run-Wizard $a4 $net $inUse $store
+$c = $r.Config
+$on = @($c.appx | Where-Object { $_.enabled } | ForEach-Object { $_.product })
+Check 'chosen Windows apps (Camera, Photos) are allowed with the real publisher' (($on -contains 'Microsoft.WindowsCamera') -and ($on -contains 'Microsoft.Windows.Photos') -and (@($c.appx | Where-Object { $_.product -eq 'Microsoft.Windows.Photos' })[0].publisher -eq $ms))
+Check 'Calculator, Paint and Snipping Tool stay off when not chosen' (-not ($on -contains 'Microsoft.WindowsCalculator') -and -not ($on -contains 'Microsoft.Paint') -and -not ($on -contains 'Microsoft.ScreenSketch'))
+Check 'a Windows app is never duplicated' (@($c.appx | Group-Object product | Where-Object Count -gt 1).Count -eq 0)
+$a5 = @('n', '', 'n', '', 'Lina') + (@('') * 11) + @('none', '', 'y')                      # defaults: Calculator, Paint, Photos, Snipping Tool
+$r = Run-Wizard $a5 $net $inUse $store
+$on = @($r.Config.appx | Where-Object { $_.enabled } | ForEach-Object { $_.product } | Sort-Object)
+Check 'default Windows apps: Calculator, Paint, Photos, Snipping Tool' (($on -join ',') -eq 'Microsoft.Paint,Microsoft.ScreenSketch,Microsoft.Windows.Photos,Microsoft.WindowsCalculator')
 
 Write-Host "`n######## helper functions"
 Check 'number lists' (((ConvertTo-WizNumberList '1, 3-4' 5).Items -join ',') -eq '1,3,4' -and -not (ConvertTo-WizNumberList '9' 5).Ok -and -not (ConvertTo-WizNumberList '2-1' 5).Ok -and (ConvertTo-WizNumberList 'all' 3).Items.Count -eq 3 -and (ConvertTo-WizNumberList 'none' 3).Items.Count -eq 0)

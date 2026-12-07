@@ -125,8 +125,9 @@ else {
     $netNow = Get-WizNetwork
     $installedNow = @(Get-SgInstalledPrograms)
     $helpersNow = @(Get-SgStartupHelpers)
+    $storeNow = @(); try { $storeNow = @(Get-SgInstalledAppx) } catch { Warn "Could not list the Windows apps: $($_.Exception.Message)" }
     $res = Invoke-SetupWizard -Ask { param($p) Read-Host $p } -Template $template -Presets $presets -Net $netNow -InUse { param($ip) Test-WizIpInUse $ip } `
-             -Installed $installedNow -Helpers $helpersNow -PlanFn { param($exe) Get-SgAppPlan -ExePath $exe } -AdminAccount $env:USERNAME
+             -Installed $installedNow -Helpers $helpersNow -PlanFn { param($exe) Get-SgAppPlan -ExePath $exe } -AdminAccount $env:USERNAME -StoreApps $storeNow
     $cfg = $res.Config; $wizardRan = $true
     if (-not $DryRun) {
       ($cfg | ConvertTo-Json -Depth 12) | Set-Content -Path $cfgPkg -Encoding UTF8

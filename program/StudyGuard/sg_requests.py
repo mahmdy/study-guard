@@ -9,7 +9,8 @@ import json
 import re
 import time
 
-ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope', 'scan')
+ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
+           'appx_add', 'appx_toggle', 'appx_remove', 'appx_scope', 'scan')    # appx_* = Windows (Store) apps such as Photos
 _PATTERN = re.compile(r'^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(/[A-Za-z0-9._~%/-]*)?$')
 _ID = re.compile(r'^[0-9a-f]{12}$')
 _CTRL = re.compile(r'[\x00-\x1f\x7f]')
@@ -59,17 +60,17 @@ def validate(action, payload, study_users):
             out['scope'] = _scope(p.get('scope'), study_users)
         return out
     name = clean_text(p.get('name'))
-    if action == 'app_add':
+    if action in ('app_add', 'appx_add'):
         if not _ID.match(str(p.get('id', ''))):
             raise ValueError('Choose a program from the list.')
         return {'id': str(p['id']), 'name': name or 'Program', 'scope': _scope(p.get('scope'), study_users)}
     if not name:
         raise ValueError('Missing program name.')
-    if action == 'app_toggle':
+    if action in ('app_toggle', 'appx_toggle'):
         return {'name': name, 'enabled': bool(p.get('enabled'))}
-    if action == 'app_scope':
+    if action in ('app_scope', 'appx_scope'):
         return {'name': name, 'scope': _scope(p.get('scope'), study_users)}
-    return {'name': name}     # app_remove
+    return {'name': name}     # app_remove, appx_remove
 
 
 def submit(con, who, action, payload, study_users):
@@ -91,11 +92,15 @@ def recent(con, limit=12):
 def describe(action, payload):
     """One readable line for the request list."""
     p = json.loads(payload) if isinstance(payload, str) else payload
+    nm = p.get('name', '')
     return {
         'url_add': 'Allow website %s' % p.get('pattern', ''), 'url_remove': 'Stop allowing %s' % p.get('pattern', ''),
-        'url_scope': 'Change who may open %s' % p.get('pattern', ''), 'app_add': 'Allow program "%s"' % p.get('name', ''),
-        'app_toggle': ('Turn on "%s"' if p.get('enabled') else 'Turn off "%s"') % p.get('name', ''),
-        'app_remove': 'Remove "%s"' % p.get('name', ''), 'app_scope': 'Change who may use "%s"' % p.get('name', ''),
+        'url_scope': 'Change who may open %s' % p.get('pattern', ''), 'app_add': 'Allow program "%s"' % nm,
+        'app_toggle': ('Turn on "%s"' if p.get('enabled') else 'Turn off "%s"') % nm,
+        'app_remove': 'Remove "%s"' % nm, 'app_scope': 'Change who may use "%s"' % nm,
+        'appx_add': 'Allow Windows app "%s"' % nm,
+        'appx_toggle': ('Turn on Windows app "%s"' if p.get('enabled') else 'Turn off Windows app "%s"') % nm,
+        'appx_remove': 'Remove Windows app "%s"' % nm, 'appx_scope': 'Change who may use Windows app "%s"' % nm,
         'scan': 'Refresh the list of installed programs'}.get(action, action)
 
 

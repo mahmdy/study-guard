@@ -270,7 +270,7 @@ $script:OfficeApps = [ordered]@{ 'Microsoft Word' = 'WINWORD.EXE'; 'Microsoft Ex
 
 # $Installed = Get-SgInstalledPrograms result, $Helpers = Get-SgStartupHelpers result, $PlanFn = { param($exe) Get-SgAppPlan ... }
 # Returns: Office (names that are on), Appx (bool), Extras (ids to install and allow), Custom (app entries), Components (helper entries)
-function Read-WizPrograms([scriptblock]$Ask, $Presets, $Installed, $Helpers, [scriptblock]$PlanFn, [string]$OfficeDir = 'C:\Program Files\Microsoft Office\root\Office16') {
+function Read-WizPrograms([scriptblock]$Ask, $Presets, $Installed, $Helpers, [scriptblock]$PlanFn, [string]$OfficeDir = 'C:\Program Files\Microsoft Office\root\Office16', $StoreApps = @()) {
   Write-WizHead 'Programs the study accounts may run'
   Write-WizInfo 'Google Chrome is always allowed. It is the only web browser, and the website list above controls it.'
   Write-WizInfo 'Everything else is blocked unless you allow it here (or later in dashboard > Manage).'
@@ -288,7 +288,19 @@ function Read-WizPrograms([scriptblock]$Ask, $Presets, $Installed, $Helpers, [sc
   $office = @($sel | ForEach-Object { $names[$_ - 1] })
 
   Write-Host ''
-  $appx = Read-WizYesNo $Ask 'Allow the Windows Calculator, Snipping Tool and Paint?' $true
+  # Windows (Store) apps such as Photos are allowed as a whole app. Offered from what is installed; the usual helpers are pre-selected.
+  $storeSel = $null; $appx = $true
+  $store = @($StoreApps | Sort-Object Name)
+  if ($store.Count) {
+    $defaultStore = 'Microsoft.WindowsCalculator', 'Microsoft.ScreenSketch', 'Microsoft.Paint', 'Microsoft.Windows.Photos'
+    Write-WizInfo 'Windows apps (from the Microsoft Store) the children may use:'
+    for ($i = 0; $i -lt $store.Count; $i++) { Write-WizInfo ('{0,2}) {1}' -f ($i + 1), $store[$i].Name) }
+    $defIdx = @(); for ($i = 0; $i -lt $store.Count; $i++) { if ($defaultStore -contains $store[$i].Product) { $defIdx += ($i + 1) } }
+    $ssel = @(Read-WizNumbers $Ask 'Which Windows apps?' $store.Count ($defIdx -join ','))
+    $storeSel = @($ssel | ForEach-Object { $store[$_ - 1] })
+    $appx = [bool]$storeSel.Count
+  }
+  else { $appx = Read-WizYesNo $Ask 'Allow the Windows Calculator, Snipping Tool and Paint?' $true }
 
   Write-Host ''
   Write-WizInfo 'Free programs the setup can install for you and allow:'
@@ -354,7 +366,7 @@ function Read-WizPrograms([scriptblock]$Ask, $Presets, $Installed, $Helpers, [sc
     $hsel = @(Read-WizNumbers $Ask 'Allow which of these?' $hl.Count 'all')
     foreach ($n in $hsel) { $components += [pscustomobject]@{ name = ($hl[$n - 1].Name -replace ' \(starts with Windows\)$', ' (starts with Windows)'); paths = @($hl[$n - 1].RulePath) } }
   }
-  return [pscustomobject]@{ Office = @($office); Appx = $appx; Extras = @($extraIds); Custom = @($custom); Components = @($components) }
+  return [pscustomobject]@{ Office = @($office); Appx = $appx; StoreApps = $storeSel; Extras = @($extraIds); Custom = @($custom); Components = @($components) }
 }
 
 function New-WizAppEntry([string]$Name, [string]$Exe, [scriptblock]$PlanFn) {
@@ -422,7 +434,17 @@ function New-WizConfig($Template, $Ans) {
   }
   foreach ($e in @($Ans.Programs.Custom)) { if (-not @($apps | Where-Object { $_.name -eq $e.name }).Count) { $apps += $e } }
   Set-WizProp $c 'apps' @($apps)
-  foreach ($x in @($c.appx)) { $x.enabled = [bool]$Ans.Programs.Appx }
+  if ($null -ne $Ans.Programs.StoreApps) {            # a choice from the installed Windows apps (for example Photos)
+    $sel = @($Ans.Programs.StoreApps); $appxList = @()
+    foreach ($x in @($c.appx)) { $x.enabled = [bool](@($sel | Where-Object { $_.Product -eq $x.product }).Count); $appxList += $x }
+    foreach ($s in $sel) {
+      if (-not @($appxList | Where-Object { $_.product -eq $s.Product }).Count) {
+        $appxList += [pscustomobject]@{ name = $s.Name; product = $s.Product; publisher = $s.Publisher; enabled = $true; scope = 'all'; custom = $true }
+      }
+    }
+    Set-WizProp $c 'appx' @($appxList)
+  }
+  else { foreach ($x in @($c.appx)) { $x.enabled = [bool]$Ans.Programs.Appx } }
   $comps = @($c.components)
   foreach ($h in @($Ans.Programs.Components)) { if (-not @($comps | Where-Object { $_.name -eq $h.name }).Count) { $comps += $h } }
   Set-WizProp $c 'components' @($comps)
@@ -439,7 +461,10 @@ function Show-WizSummary($A, $Cfg) {
   foreach ($c in @($A.Children)) { Write-WizInfo ('Child          : {0,-12} study: {1,-16} free-time: {2}' -f $c.name, $c.study, $c.free) }
   Write-WizInfo ('Websites       : ' + $(if (@($A.Urls | Where-Object { $_.show }).Count) { (@($A.Urls | Where-Object { $_.show } | ForEach-Object { $_.pattern }) -join ', ') } else { '(none yet)' }))
   $on = @($Cfg.apps | Where-Object { $_.enabled } | ForEach-Object { $_.name })
-  Write-WizInfo ('Programs       : ' + ($on -join ', ') + $(if ($A.Programs.Appx) { ', Calculator, Snipping Tool, Paint' } else { '' }))
+  $wa = ''
+  if ($null -ne $A.Programs.StoreApps) { if (@($A.Programs.StoreApps).Count) { $wa = ', ' + ((@($A.Programs.StoreApps | ForEach-Object { $_.Name })) -join ', ') } }
+  elseif ($A.Programs.Appx) { $wa = ', Calculator, Snipping Tool, Paint' }
+  Write-WizInfo ('Programs       : ' + ($on -join ', ') + $wa)
   if (@($A.Programs.Components).Count) { Write-WizInfo ('Start-up helpers allowed: ' + ((@($A.Programs.Components | ForEach-Object { $_.name })) -join ', ')) }
   if ($A.Curfew.enabled) { Write-WizInfo ("Free time      : closed {0} - {1}" -f $A.Curfew.start, $A.Curfew.end) } else { Write-WizInfo 'Free time      : no curfew' }
   Write-WizInfo ('Rules start    : ' + $(if ($A.Mode -eq 'enforce') { 'protect now' } else { 'watch first (nothing blocked until Finish-Trial.ps1)' }))
@@ -448,7 +473,7 @@ function Show-WizSummary($A, $Cfg) {
 # The whole dialogue. Returns @{ Answers; Config } once the parent confirms.
 function Invoke-SetupWizard {
   param([scriptblock]$Ask, $Template, $Presets, $Net, [scriptblock]$InUse, $Installed, $Helpers, [scriptblock]$PlanFn, [scriptblock]$UserExists,
-        [string]$AdminAccount, [string]$OfficeDir = 'C:\Program Files\Microsoft Office\root\Office16')
+        [string]$AdminAccount, [string]$OfficeDir = 'C:\Program Files\Microsoft Office\root\Office16', $StoreApps = @())
   Write-Host ''
   Write-Host 'A few questions first (about 5 minutes). Nothing is changed on the computer until you confirm the summary.' -ForegroundColor White
   Write-Host 'You can press Enter to accept the suggestion in [brackets]. You can change almost everything later on the dashboard.'
@@ -458,7 +483,7 @@ function Invoke-SetupWizard {
     $A.Parents  = Read-WizParents $Ask $AdminAccount.ToLower()
     $A.Children = @(Read-WizChildren $Ask 1 $UserExists @($AdminAccount))
     $A.Urls     = @(Read-WizWebsites $Ask $Presets)
-    $A.Programs = Read-WizPrograms $Ask $Presets $Installed $Helpers $PlanFn $OfficeDir
+    $A.Programs = Read-WizPrograms $Ask $Presets $Installed $Helpers $PlanFn $OfficeDir $StoreApps
     $A.Curfew   = Read-WizCurfew $Ask
     $A.Mode     = Read-WizMode $Ask
     $cfg = New-WizConfig $Template $A

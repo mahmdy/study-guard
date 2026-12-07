@@ -471,6 +471,9 @@ function Get-SgAppPlan {
 
 function Add-SgApp {
   param([Parameter(Mandatory)][string]$ExePath, [string]$Name, [string[]]$Scope = @('all'), [string]$Folder, [switch]$AllowUnsigned)
+  if ($ExePath -like "$env:ProgramFiles\WindowsApps\*") {
+    throw 'This is a Windows (Store) app such as Photos. Those are allowed by their package, not by file: use "Add Windows app" in the Manager, or "Allow a Windows app" on the dashboard Manage page.'
+  }
   $plan = Get-SgAppPlan -ExePath $ExePath
   if ($plan.Signature -ne 'Valid' -and -not $AllowUnsigned) { throw "This program is not digitally signed ($($plan.Signature)). Allowing unsigned programs is not recommended." }
   $rulePath = $plan.RulePath
@@ -508,15 +511,106 @@ function Remove-SgApp {
 }
 
 function Set-SgItemScope {
-  param([ValidateSet('app', 'url')][string]$Kind, [Parameter(Mandatory)][string]$Key, [string[]]$Scope)
+  param([ValidateSet('app', 'url', 'appx')][string]$Kind, [Parameter(Mandatory)][string]$Key, [string[]]$Scope)
   $cfg = Get-SgConfig
   $sc = ConvertTo-SgScope $Scope
-  if ($Kind -eq 'app') { $items = @($cfg.apps | Where-Object { $_.name -eq $Key }) } else { $items = @($cfg.urls | Where-Object { $_.pattern -eq $Key }) }
+  if ($Kind -eq 'app') { $items = @($cfg.apps | Where-Object { $_.name -eq $Key }) }
+  elseif ($Kind -eq 'appx') { $items = @($cfg.appx | Where-Object { $_.name -eq $Key }) }
+  else { $items = @($cfg.urls | Where-Object { $_.pattern -eq $Key }) }
   if ($items.Count -eq 0) { throw "Not found: $Key" }
   Backup-SgConfig
   $items[0].scope = $sc
   Save-SgConfig $cfg
   Write-SgLog "scope changed ($Kind $Key): $($sc -join ',')  by $env:USERNAME"
+}
+
+# ---------------------------------------------------------------- Windows (Store / packaged) apps, for example Photos
+# These are allowed by their PACKAGE (name + publisher), not by file: their .exe files carry no signature of their own
+# (the package is signed), which is why "this executable is not signed" appears when one is picked as a file.
+$script:SgAppxFriendly = @{
+  'Microsoft.Windows.Photos' = 'Photos'; 'Microsoft.WindowsCalculator' = 'Calculator'; 'Microsoft.ScreenSketch' = 'Snipping Tool'; 'Microsoft.Paint' = 'Paint'
+  'Microsoft.WindowsNotepad' = 'Notepad'; 'Microsoft.MicrosoftStickyNotes' = 'Sticky Notes'; 'Microsoft.WindowsCamera' = 'Camera'
+  'Microsoft.WindowsSoundRecorder' = 'Sound Recorder'; 'Microsoft.ZuneMusic' = 'Media Player'; 'Microsoft.ZuneVideo' = 'Movies and TV'
+  'Microsoft.Todos' = 'Microsoft To Do'; 'Microsoft.MicrosoftSolitaireCollection' = 'Solitaire Collection'; 'Microsoft.WindowsAlarms' = 'Clock'
+  'Microsoft.BingWeather' = 'Weather'; 'Microsoft.BingNews' = 'News'; 'Clipchamp.Clipchamp' = 'Clipchamp'
+}
+# Windows apps that could undo the restrictions (shells, installers, stores, remote access, other browsers, Linux, coding agents)
+$script:SgAppxRisky = '(?i)(terminal|windowsstore|storepurchase|sechealth|desktopappinstaller|winget|powerautomate|kali|ubuntu|debian|linux|wsl|openai|codex|powershell|remotedesktop|quickassist|\bedge|devhome|copilot|gethelp|feedbackhub|webexperience|startexperiences|xbox|gamingapp|crossdevice|yourphone|runtime|handwriting|singleton|languageexperience|applicationcompat)'
+
+# the name shown in the Start menu when it can be read (it can for a signed-in user, often not for the background service), else a tidied package name
+function Get-SgAppxFriendlyName([string]$PackageName, [string]$Family = '') {
+  if ($script:SgAppxFriendly.ContainsKey($PackageName)) { return $script:SgAppxFriendly[$PackageName] }
+  if ($Family -and $script:SgStartNames -and $script:SgStartNames.ContainsKey($Family)) { return $script:SgStartNames[$Family] }
+  $parts = @($PackageName -split '\.' | Where-Object { $_ -and $_ -notmatch '^[0-9A-Fa-f]{8,}$' })
+  $last = $PackageName; if ($parts.Count) { $last = $parts[$parts.Count - 1] }
+  $spaced = (($last -creplace '([A-Z]+)([A-Z][a-z])', '$1 $2') -creplace '([a-z0-9])([A-Z])', '$1 $2').Trim()
+  if (-not $spaced) { return $PackageName }
+  return $spaced
+}
+
+# Packaged apps a parent could reasonably allow: store-signed, launchable (has a program in its manifest), not a risky tool.
+function Get-SgInstalledAppx {
+  [CmdletBinding()]
+  param([switch]$IncludeRisky)
+  $cfg = $null; try { if (Test-Path $script:SgCfgPath) { $cfg = Get-SgConfig } } catch { }
+  $pk = @()
+  try { $pk = @(Get-AppxPackage -AllUsers -ErrorAction Stop) } catch { $pk = @(Get-AppxPackage -ErrorAction SilentlyContinue) }   # -AllUsers needs administrator
+  $out = @{}
+  $script:SgStartNames = @{}
+  try { foreach ($sa in @(Get-StartApps -ErrorAction Stop)) { if ($sa.AppID -match '^([^!]+)!') { $script:SgStartNames[$Matches[1]] = [string]$sa.Name } } } catch { }
+  foreach ($p in $pk) {
+    if ($p.IsFramework -or $p.IsResourcePackage -or $p.IsBundle -or [string]$p.SignatureKind -ne 'Store') { continue }
+    if (-not $IncludeRisky -and $p.Name -match $script:SgAppxRisky) { continue }
+    if ($out.ContainsKey($p.Name)) { continue }
+    $apps = @(); try { $apps = @((Get-AppxPackageManifest -Package $p -ErrorAction Stop).Package.Applications.Application) } catch { continue }
+    if (-not @($apps | Where-Object { $_.Executable }).Count) { continue }
+    $allowed = [bool](@($cfg.appx | Where-Object { $_.product -eq $p.Name -and (Get-SgProp $_ 'enabled' $true) }).Count)
+    $out[$p.Name] = [pscustomobject]@{ Id = (Get-SgSha1Id $p.Name); Name = (Get-SgAppxFriendlyName $p.Name ([string]$p.PackageFamilyName)); Product = [string]$p.Name; Publisher = [string]$p.Publisher; Allowed = $allowed }
+  }
+  return @($out.Values | Sort-Object Name)
+}
+
+# "C:\Program Files\WindowsApps\Microsoft.Windows.Photos_*\Photos.exe" (a real or a wildcard path) -> the package it belongs to, or $null
+function Find-SgAppxForPath([string]$Path) {
+  if ($Path -notmatch '(?i)\\WindowsApps\\([^\\_]+)_') { return $null }
+  $name = $Matches[1]
+  return @(Get-SgInstalledAppx | Where-Object { $_.Product -ieq $name })[0]
+}
+
+function Add-SgAppx {
+  param([Parameter(Mandatory)][string]$Product, [string]$Name, [string[]]$Scope = @('all'))
+  if ($Product -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{2,99}$') { throw 'That is not a valid Windows app name.' }
+  $c = @(Get-SgInstalledAppx | Where-Object { $_.Product -ieq $Product })[0]
+  if (-not $c) { throw "'$Product' is not an installed Windows app that can be allowed (it must be installed, from the Store, and not a risky tool). Refresh the list and try again." }
+  $sc = ConvertTo-SgScope $Scope
+  $label = $Name; if (-not $label) { $label = $c.Name }
+  $cfg = Get-SgConfig
+  Backup-SgConfig
+  $item = [pscustomobject]@{ name = $label; product = $c.Product; publisher = $c.Publisher; enabled = $true; scope = $sc; custom = $true }
+  $cfg.appx = @(@($cfg.appx | Where-Object { $_.product -ne $c.Product -and $_.name -ne $label }) + $item)
+  Save-SgConfig $cfg
+  Write-SgLog "windows app allowed: $label ($($c.Product)) scope: $($sc -join ',')  by $env:USERNAME"
+}
+
+function Set-SgAppxEnabled {
+  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][bool]$Enabled)
+  $cfg = Get-SgConfig
+  $a = @($cfg.appx | Where-Object { $_.name -eq $Name })
+  if ($a.Count -eq 0) { throw "No such Windows app: $Name" }
+  Backup-SgConfig
+  if ($a[0].PSObject.Properties['enabled']) { $a[0].enabled = $Enabled } else { $a[0] | Add-Member -NotePropertyName enabled -NotePropertyValue $Enabled }
+  Save-SgConfig $cfg
+  Write-SgLog "windows app $Name enabled=$Enabled  by $env:USERNAME"
+}
+
+function Remove-SgAppx {
+  param([Parameter(Mandatory)][string]$Name)
+  $cfg = Get-SgConfig
+  if (-not @($cfg.appx | Where-Object { $_.name -eq $Name }).Count) { throw "No such Windows app: $Name" }
+  Backup-SgConfig
+  $cfg.appx = @($cfg.appx | Where-Object { $_.name -ne $Name })
+  Save-SgConfig $cfg
+  Write-SgLog "windows app removed: $Name  by $env:USERNAME"
 }
 
 # Takes every per-user restriction out of the study profiles (used by the emergency-off script).
@@ -590,26 +684,28 @@ function Get-SgInstalledPrograms {
   # tools that would undo the restrictions: interpreters, shells, remote access, virtual machines, other browsers (only Chrome is restricted)
   $risky = '(?i)(^python|python \d|\bnode(js)?\b|\bjava\b|\bjdk\b|\bjre\b|openjdk|\bruby\b|\bperl\b|powershell|\bgit\b|\bbash\b|\bwsl\b|putty|\bssh\b|vmware|virtualbox|\bdocker\b|anydesk|teamviewer|remote desktop|\bvnc\b|wireshark|nmap|cygwin|msys|mingw|\bsdk\b|firefox|\bbrave\b|\bopera\b|vivaldi|tor browser|chromium|\bedge\b|\bgit-|hex editor|debugger|decompiler|packet tracer|winrar|7-zip|7zip|peazip|winzip|bandizip|torrent|tixati|qbittorrent|utorrent|osquery|installation assistant|\bvpn\b|outline|wireguard|openvpn|tailscale|proton|copilot)'
   $items = @{}
+  $script:SgSkipped = New-Object System.Collections.Generic.List[object]       # installed, but not offered (and why): shown on the dashboard
+  $nameOf = { param($n) ([string]$n).Trim() }
   $keys = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue)
   foreach ($k in $keys) {
     if (-not $k.DisplayName -or $k.SystemComponent -eq 1 -or $k.PSObject.Properties['ParentKeyName']) { continue }
     if ($k.DisplayName -match $skip) { continue }
-    if (-not $IncludeRisky -and $k.DisplayName -match $risky) { continue }
+    if (-not $IncludeRisky -and $k.DisplayName -match $risky) { $script:SgSkipped.Add([pscustomobject]@{ name = (& $nameOf $k.DisplayName); reason = 'a type of tool that could undo the restrictions' }); continue }
     $exe = $null
     if ($k.DisplayIcon) {
       $ic = ([string]$k.DisplayIcon) -replace '^"?([^",]+)"?.*$', '$1'
       if ($ic -match '\.exe$' -and (Test-Path -LiteralPath $ic) -and ([IO.Path]::GetFileName($ic) -notmatch $script:SgBadExe)) { $exe = $ic }
     }
     if (-not $exe -and $k.InstallLocation -and (Test-Path -LiteralPath $k.InstallLocation)) { $exe = Select-SgMainExe -Folder $k.InstallLocation -Name $k.DisplayName }
-    if (-not $exe) { continue }
+    if (-not $exe) { $script:SgSkipped.Add([pscustomobject]@{ name = (& $nameOf $k.DisplayName); reason = 'its main program file could not be found' }); continue }
     $full = (Resolve-Path -LiteralPath $exe -ErrorAction SilentlyContinue).Path
     if (-not $full) { continue }
-    if (-not ($full.StartsWith($pf + '\', [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($pf86 + '\', [StringComparison]::OrdinalIgnoreCase))) { continue }
+    if (-not ($full.StartsWith($pf + '\', [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($pf86 + '\', [StringComparison]::OrdinalIgnoreCase))) { $script:SgSkipped.Add([pscustomobject]@{ name = (& $nameOf $k.DisplayName); reason = 'it is not installed in C:\Program Files (reinstall it for all users)' }); continue }
     if (-not $IncludeRisky -and (([IO.Path]::GetFileName($full) -match $risky) -or ($full -match '(?i)onedrive'))) { continue }
     $id = Get-SgSha1Id $full
     if ($items.ContainsKey($id)) { continue }
     $sig = Get-AuthenticodeSignature -LiteralPath $full
-    if ($sig.Status -ne 'Valid' -and -not $IncludeUnsigned) { continue }          # unsigned programs cannot be allowed anyway
+    if ($sig.Status -ne 'Valid' -and -not $IncludeUnsigned) { $script:SgSkipped.Add([pscustomobject]@{ name = (& $nameOf $k.DisplayName); reason = ('it is not digitally signed (' + $sig.Status + ')') }); continue }          # unsigned programs cannot be allowed
     $items[$id] = [pscustomobject]@{ Id = $id; Name = ([string]$k.DisplayName).Trim(); Exe = $full; Folder = (Split-Path $full -Parent); Publisher = [string]$k.Publisher
                                      Signature = [string]$sig.Status; Allowed = (Test-SgExeAllowed $full $cfg); Suite = '' }
   }
@@ -631,14 +727,18 @@ function Get-SgInstalledPrograms {
 # The same list as a file the dashboard can read (it never sees paths it could abuse: the applier re-scans by id).
 function Write-SgInstalledPrograms {
   $list = @(Get-SgInstalledPrograms)
+  $skipped = @($script:SgSkipped | Sort-Object name -Unique | Select-Object -First 40)
+  $store = @(); try { $store = @(Get-SgInstalledAppx) } catch { Write-SgLog "windows-app scan failed: $($_.Exception.Message)" }
   $dir = Join-Path $script:SgRoot 'control'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $out = [pscustomobject]@{ generated = (Get-Date).ToString('s'); programs = @($list | ForEach-Object {
-    [pscustomobject]@{ id = $_.Id; name = $_.Name; exe = $_.Exe; publisher = $_.Publisher; signature = $_.Signature; allowed = $_.Allowed; suite = $_.Suite } }) }
+    [pscustomobject]@{ id = $_.Id; name = $_.Name; exe = $_.Exe; publisher = $_.Publisher; signature = $_.Signature; allowed = $_.Allowed; suite = $_.Suite } })
+    store_apps = @($store | ForEach-Object { [pscustomobject]@{ id = $_.Id; name = $_.Name; product = $_.Product; publisher = $_.Publisher; allowed = $_.Allowed } })
+    skipped = @($skipped | ForEach-Object { [pscustomobject]@{ name = $_.name; reason = $_.reason } }) }
   $tmp = Join-Path $dir 'installed_programs.json.tmp'
   ($out | ConvertTo-Json -Depth 5) | Set-Content -Path $tmp -Encoding UTF8
   Move-Item -Path $tmp -Destination (Join-Path $dir 'installed_programs.json') -Force
-  Write-SgLog "installed-program list refreshed ($($list.Count) programs)"
+  Write-SgLog "installed-program list refreshed ($($list.Count) programs, $($store.Count) Windows apps)"
 }
 
 # Programs Windows starts for every user at sign-in (audio and touchpad helpers and the like). Children's accounts must be
@@ -671,4 +771,5 @@ function Get-SgStartupHelpers {
 
 Export-ModuleMember -Function Remove-SgUserPolicies, Get-SgConfig, Save-SgConfig, Build-SgAppLockerXml, Invoke-SgApply, Get-SgStudyUsers, Write-SgLog, Get-SgProp, Test-SgScope, Set-SgAppLocker,
   Add-SgUrl, Remove-SgUrl, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
-  Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id
+  Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id,
+  Get-SgInstalledAppx, Find-SgAppxForPath, Add-SgAppx, Set-SgAppxEnabled, Remove-SgAppx

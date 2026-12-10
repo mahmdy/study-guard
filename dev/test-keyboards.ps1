@@ -134,6 +134,18 @@ try {
   Check 'an empty marker reads as empty' (@(Get-SgKbDone).Count -eq 0)
   Set-Content "$tmp\data\keyboard-done.json" 'not json {' -Encoding ASCII
   Check 'a damaged marker file reads as empty (the keyboard step simply runs again)' (@(Get-SgKbDone).Count -eq 0)
+
+  Write-Host "`n######## left-over registry files, and accounts that have no profile"
+  & (Get-Module StudyGuard) { Clear-SgStaleHives }
+  Check 'with no left-over registry file the sweep does nothing and logs nothing' (-not ((Read-Log) -match 'left loaded|left-over|still loaded'))
+  # -NoCreate (used by -Check and -Remove): an account without a profile is skipped, no profile is made, nothing is run.
+  $r = & (Get-Module StudyGuard) {
+    function Get-SgUserSid { 'S-1-5-21-9-9-9-1234' }
+    function Get-SgProfilePath { $null }
+    function Initialize-SgProfile { throw 'must not create a profile' }
+    Invoke-SgHive -User 'ghost' -NoCreate -Do { throw 'must not run' }
+  }
+  Check '-NoCreate: an account without a profile is skipped (nothing created, nothing run)' ($r -eq $false)
 }
 finally {
   Reset-Scratch

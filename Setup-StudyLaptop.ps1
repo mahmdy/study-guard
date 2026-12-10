@@ -411,8 +411,8 @@ if (-not $DryRun -and (Test-Path (Join-Path $data 'config.json'))) {
   $kbCfg = Get-Content (Join-Path $data 'config.json') -Raw | ConvertFrom-Json
   $kbOn = if ($kbCfg.PSObject.Properties['keyboards']) { @($kbCfg.keyboards).Count -gt 0 } else { $true }
   if ($kbOn) {
-    Info 'Arabic keyboard: added to every child account that has signed in before (see the "keyboard" lines in C:\ProgramData\StudyGuard\logs\apply.log).'
-    Info 'A brand-new account has no keyboard list until its first sign-in: after that sign-in and a sign-out, run Set-ChildKeyboards.ps1 (or any change in Manage) to add it.'
+    Info 'Arabic keyboard: added to every child account that is signed out (see the "keyboard" lines in C:\ProgramData\StudyGuard\logs\apply.log).'
+    Info 'An account that was signed in is done at the next full apply while it is signed out: run Set-ChildKeyboards.ps1 (or make any change in Manage).'
   }
 }
 

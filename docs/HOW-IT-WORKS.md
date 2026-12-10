@@ -102,11 +102,13 @@ Windows has no "for all users" keyboard list: it lives in each user's own hive (
 and the text-services order under `Software\Microsoft\CTF\SortOrder`). `Invoke-SgApply` (full applies only, never the boot/sign-in runs) therefore opens the hive of every study **and** free-time account
 through `Invoke-SgHive`, and `Set-SgKeyboards` writes the entries Windows itself writes for "Arabic (Egypt)" with the Arabic 101 layout (`0C01:00000401`). The values and types were taken from a real Windows 11 profile that had it,
 and `dev/test-keyboards.ps1` compares them entry by entry.
-Rules that keep it safe: only **signed-out** accounts are written (the input services of a signed-in account would not notice a registry change); an account with no keyboard list yet (never signed in) is refused and done at the next full apply;
+Rules that keep it safe: only **signed-out** accounts are written (the input services of a signed-in account would not notice a registry change); a profile with no keyboard list at all is refused (never invented);
 the touched keys are exported to `data\keyboard-backup` first; the result is read back and logged (`keyboard ... added: <account>` in `apply.log`); adding is idempotent; `Remove-SgKeyboard` undoes it exactly (tested).
 `data\keyboard-done.json` holds `<SID>|<keyboard>` once an account has been handled, so routine applies do not reopen the registry files of the children (an account that is just signing in must never find its file already loaded)
 and a keyboard removed later stays removed. The marker is keyed by SID, so a re-created account is provisioned again. `Set-ChildKeyboards.ps1` (-Check, add, -Remove, -Only) ignores the marker for an explicit add.
-Not verified: a freshly created account. Windows builds its keyboard list at the first sign-in, so an account made by the setup has none until then and gets the keyboard at the first full apply after that.
+Checked on a real laptop (Windows 11 Pro): the entries match a keyboard added in Settings, a profile that `CreateProfile` made for a never-used account already has a one-language list and takes the keyboard, a full apply reports and skips a signed-in account, and nothing is left loaded afterwards.
+Not verified: that the keyboard is still there after that account's very first real sign-in, and that a signed-out account shows it in the language bar (`Win` + `Space`).
+`Clear-SgStaleHives` runs at the start of every apply and of the keyboard tool: a registry file left loaded (`SGAPPLY_*` / `SGKB_*` under `HKEY_USERS`) would make Windows give that child a temporary profile, so it is unloaded and logged. `Set-ChildKeyboards.ps1 -Check` and `-Remove` never create a profile.
 Only `ar-EG` is in the catalogue (`$script:SgKeyboards`); another keyboard needs the same comparison with a real profile before it is added.
 
 ## Rebuild (what `Setup-StudyLaptop.ps1` does)

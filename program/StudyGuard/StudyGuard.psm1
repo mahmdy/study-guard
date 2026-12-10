@@ -228,13 +228,32 @@ function Initialize-SgProfile {
   return $sb.ToString()
 }
 
+# A registry file left loaded (an interrupted run, or a script that could not unload it) makes Windows give that child a temporary
+# profile at the next sign-in. Every apply and the keyboard tool unload such leftovers first. They run under the apply mutex, so
+# nothing of ours is using these keys at that moment.
+function Clear-SgStaleHives {
+  try {
+    $stale = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -match '^(SGAPPLY|SGKB)_[0-9a-f]{6,8}$' })
+    foreach ($k in $stale) {
+      [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+      & reg.exe unload "HKU\$k" 2>$null | Out-Null
+      if ($LASTEXITCODE -eq 0) { Write-SgLog "unloaded a registry file that an earlier run left loaded: HKU\$k" }
+      else { Write-SgLog "WARNING: a registry file is still loaded and could not be unloaded: HKU\$k (restart the laptop if a child gets a temporary profile)" }
+    }
+  } catch { Write-SgLog "check for left-over registry files failed: $($_.Exception.Message)" }
+}
+
 # Runs $Do with the registry root of the user's hive. Uses the live hive if the user is logged on,
-# otherwise loads NTUSER.DAT briefly. Returns $false if skipped.
+# otherwise loads NTUSER.DAT briefly. Returns $false if skipped. -NoCreate: never create a profile for an account that has none.
 function Invoke-SgHive {
-  param([string]$User, [scriptblock]$Do, [switch]$OnlineOnly)
+  param([string]$User, [scriptblock]$Do, [switch]$OnlineOnly, [switch]$NoCreate)
   $sid = Get-SgUserSid $User
   if (Test-Path "Registry::HKEY_USERS\$sid") { & $Do "Registry::HKEY_USERS\$sid" $sid; return $true }
   if ($OnlineOnly) { return $false }
+  if ($NoCreate) {
+    $pp = Get-SgProfilePath $sid
+    if (-not ($pp -and (Test-Path (Join-Path $pp 'NTUSER.DAT')))) { return $false }
+  }
   $prof = Initialize-SgProfile -User $User
   $nt = Join-Path $prof 'NTUSER.DAT'
   if (-not (Test-Path $nt)) { throw "no NTUSER.DAT for $User" }
@@ -244,7 +263,9 @@ function Invoke-SgHive {
   try { & $Do "Registry::HKEY_USERS\$key" $sid }
   finally {
     [gc]::Collect(); [gc]::WaitForPendingFinalizers()
-    for ($i = 0; $i -lt 8; $i++) { & reg.exe unload "HKU\$key" 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500; [gc]::Collect() }
+    $un = 1
+    for ($i = 0; $i -lt 12; $i++) { & reg.exe unload "HKU\$key" 2>$null | Out-Null; $un = $LASTEXITCODE; if ($un -eq 0) { break }; Start-Sleep -Milliseconds 500; [gc]::Collect() }
+    if ($un -ne 0) { Write-SgLog "WARNING: the registry file of $User could not be unloaded (HKU\$key); the next apply unloads it" }
   }
   return $true
 }
@@ -363,8 +384,8 @@ $links
 # Settings (compared with a real Windows 11 profile that already had Arabic (Egypt): same keys, same value types). The list of
 # keyboards to add is config.json "keyboards" (default Arabic (Egypt); an empty list switches it off).
 # Rules: only for accounts that are SIGNED OUT (the input services of a signed-in account would not notice a registry change
-# made behind their back), and only for a profile that already has a keyboard list (Windows builds it at the first sign-in; an
-# account that never signed in is skipped and done at the next full apply). Before a change the touched keys are exported to
+# made behind their back), and only for a profile that already has a keyboard list (a profile made by CreateProfile has one; a
+# profile without any list is refused, not invented). Before a change the touched keys are exported to
 # data\keyboard-backup. Adding is idempotent; Remove-SgKeyboard takes it away again.
 $script:SgKeyboards = @{
   'ar-EG' = @{ Label = 'Arabic (Egypt)'; Tip = '0C01:00000401'; Preload = '00000c01'; Klid = '00000401'; Hkl = [int]0x04010C01; Name = '@Winlangdb.dll,-1012' }
@@ -446,7 +467,7 @@ function Add-SgKeyboard {
   $up = "$Root\Control Panel\International\User Profile"
   $langs = @(Get-SgKbLanguages $Root)
   $pre = @(Get-SgKbSeq "$Root\Keyboard Layout\Preload" $false)
-  if ($langs.Count -eq 0 -or $pre.Count -eq 0) { throw 'this profile has no keyboard list yet (Windows builds it at the first sign-in); it is added at the next full apply after that' }
+  if ($langs.Count -eq 0 -or $pre.Count -eq 0) { throw 'this profile has no keyboard list yet (the account has not been set up by Windows); it is tried again at the next full apply' }
   $notes = @()
 
   if ($pre -notcontains $kb.Preload) { Set-SgKbSeq "$Root\Keyboard Layout\Preload" ($pre + $kb.Preload) $false }
@@ -569,8 +590,17 @@ function Invoke-SgApplyKeyboards {
 }
 
 # For Set-ChildKeyboards.ps1: -Mode check (read only), add (same as the apply step) or remove, for the study and free-time accounts.
+# Takes the same lock as an apply, so the two never open a registry file at the same time.
 function Invoke-SgKeyboardTool {
   param([ValidateSet('check', 'add', 'remove')][string]$Mode = 'add', [string[]]$Only)
+  $mutex = New-Object System.Threading.Mutex($false, 'Global\StudyGuardApply')
+  if (-not $mutex.WaitOne(60000)) { throw 'another apply is running' }
+  try { Clear-SgStaleHives; Invoke-SgKeyboardToolRun -Mode $Mode -Only $Only }
+  finally { $mutex.ReleaseMutex() }
+}
+
+function Invoke-SgKeyboardToolRun {
+  param([string]$Mode, [string[]]$Only)
   $cfg = Get-SgConfig
   $users = @((@(Get-SgStudyUsers) + @(Get-SgFreeUsers)) | Select-Object -Unique)
   if ($Only) { $users = @($users | Where-Object { $Only -contains $_ }) }
@@ -581,7 +611,7 @@ function Invoke-SgKeyboardTool {
   foreach ($u in $users) {
     try {
       $sid = Get-SgUserSid $u
-      $ok = Invoke-SgHive -User $u -Do {
+      $ok = Invoke-SgHive -User $u -NoCreate:($Mode -ne 'add') -Do {
         param($root, $hsid)
         $live = [bool]($root -like "*\$hsid")
         foreach ($t in $tags) {
@@ -598,6 +628,7 @@ function Invoke-SgKeyboardTool {
           else { Backup-SgKeyboardKeys -Root $root -User $u; Remove-SgKeyboard -Root $root -Tag $t; $script:SgKbMarks += "$sid|$t"; Write-Host ('  {0,-18} {1}: removed (now {2})' -f $u, $label, (Get-SgKeyboardState -Root $root -Tag $t)) }
         }
       }
+      if (-not $ok) { Write-Host ('  {0,-18} no profile yet (the account has never been used), nothing to {1}' -f $u, $Mode) }
     } catch { Write-Host ('  {0,-18} FAILED: {1}' -f $u, $_.Exception.Message) }
   }
   if ($Mode -ne 'check' -and $script:SgKbMarks.Count) { Set-SgKbDone (@(Get-SgKbDone) + @($script:SgKbMarks)) }
@@ -621,6 +652,7 @@ function Invoke-SgApply {
   $mutex = New-Object System.Threading.Mutex($false, 'Global\StudyGuardApply')
   if (-not $mutex.WaitOne(60000)) { throw 'another apply is running' }
   try {
+    Clear-SgStaleHives
     Grant-SgWebRead
     $cfg = Get-SgConfig
     if ($Mode -and $cfg.mode -ne $Mode) { $cfg.mode = $Mode; Save-SgConfig $cfg; Write-SgLog "mode set to $Mode" }

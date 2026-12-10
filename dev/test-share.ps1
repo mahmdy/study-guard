@@ -60,6 +60,7 @@ try {
   Check 'the other spellings are in the allow-list too' ($allow -ccontains 'file:///school/notes%25202026/' -and $allow -ccontains 'file:///SCHOOL/NOTES%25202026/' -and $allow -ccontains 'file:///School/Notes%25202026/')
   Check 'the server-qualified pattern is NOT written for Chrome (it can never match)' (-not ($allow -contains $want))
   Check 'everything else stays blocked' (($block -join ',') -eq '*')
+  Check "Chrome's print preview page is allowed (without it every print fails) and no chrome:// wildcard is" (($allow -contains 'chrome-untrusted://print') -and -not ($allow | Where-Object { $_ -match '^chrome(-untrusted)?://\*?$' }))
   Check 'no entry opens the whole disk or the whole server' (-not ($allow | Where-Object { $_ -eq 'file://*' -or $_ -eq 'file:///' -or $_ -eq 'file://192.168.1.20/' }))
 } finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 

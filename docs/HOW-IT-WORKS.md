@@ -39,6 +39,10 @@ On the laptop: code in `C:\Program Files\StudyGuard`, data in `C:\ProgramData\St
   (profiles are pre-created with `CreateProfile`). The child cannot edit `HKCU\Software\Policies`. `URLBlocklist=*` + `URLAllowlist`, no Incognito/Guest,
   no DevTools, no extensions, no sync, history deletion off, a generated start page. Edge background/auto-start is switched off for study users.
   Blocked means *navigations*, including embedded frames (a lesson video player from another host needs that host allowed), so local files are blocked too.
+  The allow-list always contains `chrome-untrusted://print`: Chrome's print preview shows the page in that internal address, and with
+  `URLBlocklist=*` the preview never fills and every print stops with "Print Failed" before a job exists (Chrome log: "URL is blocked by a
+  policy"; Windows print log: no event at all). Found on a real laptop by printing through Chrome with `--kiosk-printing --enable-logging`
+  from a scheduled task running as the child, with and without the entry: 0 jobs without it, a printed page with it. Word printed fine all along.
   A **shared folder** is one more allow-list entry, stored in `config.json` -> `urls` as `file://<server>/<share>/<folder>/` plus a `folder` field (the Windows path, for display).
   Rules (`ConvertTo-SgSharePattern` and `normalize_share` in `sg_requests.py`, identical): `\\host\share[\folder...]`;
   host = private IPv4 (10/8, 172.16/12, 192.168/16) or a short name without dots; no administrative shares (`C$`); folder names only letters (any language), digits, space, dot, dash, underscore,
@@ -91,6 +95,7 @@ runs it) and leaves out frameworks, runtimes and risky tools (Terminal, Store, i
 
 `mode` (`audit` records what would be blocked, `enforce` blocks) - `parents` (local accounts allowed to run everything) - `dashboard_logins` (names that may sign in to the dashboard) -
 `children` (name, study account, free account) - `network` (`mode` static|keep, `ip`, `prefix`, `gateway`, `dns`: what the setup applies) - `freetime` (`enabled`, `start`, `end`: the starting curfew) - `keyboards` (keyboards added to the children's accounts; default `["ar-EG"]`, `[]` = none; a config without the key gets the default) -
+`devices` (`bluetooth`: the "Add Bluetooth device" shortcut to `DevicePairingWizard.exe` on the shared desktop and in the Start menu; `print_log`: switch the PrintService/Operational event log on; both default to true, a missing key = true; `fsquirt.exe`, Bluetooth file transfer, is always denied) -
 `web` (`port`, `allowed_cidrs`, optional `manage_users`) - `apps` (name, exe, folder rule paths, `scope` = `all` or a list of study accounts, optional `suite`/`deny`/`enabled`/`custom`) -
 `appx` (packaged apps) - `suites` (Office folders) - `components` (helpers the OS/Office/audio/startup programs need) - `appx_system_publishers`, `appx_deny`, `extra_deny` -
 `urls` (Chrome patterns, `show` = listed on the start page) - `guard`. Edit it through the Manager or Manage; hand edits need `Apply-StudyGuard.ps1` afterwards.
@@ -127,6 +132,7 @@ tasks, firewall -> rules (enforce on a new install unless "watch first" was chos
 - The request queue (`sg_requests.py`) is plain Python and tested with an in-memory database; `Invoke-SgRequest.ps1 -SkipApply` and `$env:SG_ROOT` let the PowerShell side run against a scratch folder.
 - Shared folders: `python dev/test_requests.py` (dashboard-side rules) and `powershell -File dev\test-share.ps1` (the same table on the PowerShell side, plus what is written into the Chrome policy and the start page, using a scratch registry key).
 - Keyboards: `powershell -File dev\test-keyboards.ps1` (entries compared with what Windows wrote, add/remove/partial/refusal cases, signed-in accounts left alone, backups, the marker file) on a scratch registry key. The part that opens real accounts' files (`Invoke-SgHive`) is the one Study Guard already uses for the Chrome policy; the test does not exercise it.
+- Devices: `powershell -File dev\test-devices.ps1` (defaults, the deny entry for Bluetooth file transfer, the shortcut written/kept/removed in scratch folders, a foreign file with the same name left alone). The print-job log switch is not exercised (it would change the computer running the test).
 - The dashboard can be previewed and tested with fake data (`dev/sg_demo.py`, Flask test client: login, unlock, CSRF, every request type, rejection of bad input, lockout).
 - Not run on a fresh Windows install; run `-DryRun` first on any new machine.
 

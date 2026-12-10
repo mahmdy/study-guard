@@ -10,6 +10,11 @@ $script:SgRoot    = $(if ($env:SG_ROOT) { $env:SG_ROOT } else { 'C:\ProgramData\
 $script:SgCfgPath = Join-Path $script:SgRoot 'config.json'
 $script:SgLogPath = Join-Path $script:SgRoot 'logs\apply.log'
 $script:SgStartDirUrlPrefix = 'file:///C:/ProgramData/StudyGuard/startpage/'
+# Chrome's own print preview shows the page to print through chrome-untrusted://print. With the block-everything rule
+# (URLBlocklist *) that address is refused ("URL is blocked by a policy" in Chrome's log), the preview never fills and every
+# print ends in "Print Failed" before the job reaches Windows. Found and tested live on the laptop (Chrome 159, Windows 11):
+# with this one entry Chrome prints; without it no print job is ever created. It opens no website.
+$script:SgChromeInternalAllow = @('chrome-untrusted://print')
 
 function Write-SgLog {
   param([string]$Message)
@@ -83,7 +88,8 @@ function Get-SgSystemDenyPaths {
     'SystemPropertiesProtection.exe','SystemPropertiesRemote.exe','SystemPropertiesPerformance.exe',
     'SystemPropertiesComputerName.exe','SystemPropertiesDataExecutionPrevention.exe','SystemPropertiesHardware.exe',
     'OneDriveSetup.exe','winrs.exe','quickassist.exe','wmic.exe','tscon.exe','psr.exe','dsregcmd.exe','eudcedit.exe',
-    'iexplore.exe','charmap.exe','DeviceCredentialDeployment.exe','SystemSettingsAdminFlows.exe','SystemSettingsBroker.exe'
+    'iexplore.exe','charmap.exe','DeviceCredentialDeployment.exe','SystemSettingsAdminFlows.exe','SystemSettingsBroker.exe',
+    'fsquirt.exe'                                   # Bluetooth file transfer: files would arrive around the download check
   )
   $out = New-Object System.Collections.Generic.List[string]
   foreach ($n in $names) { $out.Add("%WINDIR%\System32\$n"); $out.Add("%WINDIR%\SysWOW64\$n") }
@@ -309,7 +315,7 @@ function Set-SgChromePolicy {
   $start = Get-SgStartUrl $User
   Set-SgString -Path $base -Name 'HomepageLocation' -Value $start
   Set-SgString -Path $base -Name 'NewTabPageLocation' -Value $start
-  $allow = @($Cfg.urls | Where-Object { Test-SgScope $_ $User } | ForEach-Object { ConvertTo-SgChromeFilter $_.pattern }) + @($script:SgStartDirUrlPrefix)
+  $allow = @($Cfg.urls | Where-Object { Test-SgScope $_ $User } | ForEach-Object { ConvertTo-SgChromeFilter $_.pattern }) + @($script:SgStartDirUrlPrefix) + @($script:SgChromeInternalAllow)
   $allow = @($allow | Select-Object -Unique)
   Set-SgList -Base $base -Name 'URLBlocklist' -Items @('*')
   Set-SgList -Base $base -Name 'URLAllowlist' -Items $allow
@@ -634,6 +640,61 @@ function Invoke-SgKeyboardToolRun {
   if ($Mode -ne 'check' -and $script:SgKbMarks.Count) { Set-SgKbDone (@(Get-SgKbDone) + @($script:SgKbMarks)) }
 }
 
+# ---------------------------------------------------------------- devices: Bluetooth pairing, print-job log
+# The study accounts cannot open Windows Settings, and that is where Windows 11 pairs a Bluetooth device, so the children could
+# not connect headphones or a mouse. The older "Add a device" window (DevicePairingWizard.exe) does the same job and is a program
+# of its own, so it can stay allowed while Settings stays blocked: a shortcut to it goes on the shared desktop and into the Start
+# menu (where searching "Bluetooth" finds it). A paired device is stored for the whole computer, so one pairing serves every
+# account. Bluetooth FILE transfer (fsquirt.exe) stays blocked, it would bring files in around the download check.
+# Printing needs no rule of its own (printers are shared by all accounts); the print-job log (Windows keeps it off by default) is
+# switched on so a job that did not come out can be traced. config.json: "devices": { "bluetooth": true, "print_log": true },
+# a missing key means on.
+$script:SgBtShortcutName = 'Add Bluetooth device.lnk'
+$script:SgBtShortcutNote = 'Study Guard: pair a Bluetooth device (headphones, mouse, speaker)'
+
+function Get-SgDevices {
+  param($Cfg)
+  $o = [pscustomobject]@{ bluetooth = $true; print_log = $true }
+  if ($Cfg -and $Cfg.PSObject.Properties['devices'] -and $Cfg.devices) {
+    foreach ($n in 'bluetooth', 'print_log') { if ($Cfg.devices.PSObject.Properties[$n]) { $o.$n = [bool]$Cfg.devices.$n } }
+  }
+  return $o
+}
+
+function Set-SgDevices {
+  param($Cfg, [string[]]$Folders = @((Join-Path $env:PUBLIC 'Desktop'), (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')), [switch]$SkipLog)
+  $d = Get-SgDevices -Cfg $Cfg
+  $target = Join-Path $env:WINDIR 'System32\DevicePairingWizard.exe'
+  $ws = New-Object -ComObject WScript.Shell
+  foreach ($dir in $Folders) {
+    if (-not (Test-Path -LiteralPath $dir)) { continue }
+    $lnk = Join-Path $dir $script:SgBtShortcutName
+    $have = Test-Path -LiteralPath $lnk
+    $s = $null; $mine = $false
+    if ($have) { try { $s = $ws.CreateShortcut($lnk); $mine = ($s.Description -eq $script:SgBtShortcutNote) } catch { } }
+    if ($have -and -not $mine) { Write-SgLog "devices: $lnk exists and is not Study Guard's, left alone"; continue }
+    if ($d.bluetooth) {
+      if (-not (Test-Path -LiteralPath $target)) { Write-SgLog 'devices: DevicePairingWizard.exe not found, no Bluetooth shortcut made'; continue }
+      if (-not $have -or $s.TargetPath -ne $target) {
+        $s = $ws.CreateShortcut($lnk)
+        $s.TargetPath = $target; $s.IconLocation = "$target,0"; $s.Description = $script:SgBtShortcutNote; $s.Save()
+        Write-SgLog "devices: Bluetooth shortcut written to $dir"
+      }
+    }
+    elseif ($have) { Remove-Item -LiteralPath $lnk -Force; Write-SgLog "devices: Bluetooth shortcut removed from $dir" }
+  }
+  if ($d.print_log -and -not $SkipLog) {
+    try {
+      $c = New-Object System.Diagnostics.Eventing.Reader.EventLogConfiguration 'Microsoft-Windows-PrintService/Operational'
+      if (-not $c.IsEnabled) {
+        if ($c.MaximumSizeInBytes -lt 4194304) { $c.MaximumSizeInBytes = 4194304 }
+        $c.IsEnabled = $true; $c.SaveChanges()
+        Write-SgLog 'devices: print-job log (PrintService/Operational) switched on'
+      }
+    } catch { Write-SgLog "devices: could not switch the print-job log on: $($_.Exception.Message)" }
+  }
+}
+
 function Invoke-SgApplyUser {
   param([string]$User, $Cfg, [switch]$OnlineOnly)
   Write-SgStartPage -Cfg $Cfg -User $User
@@ -657,6 +718,7 @@ function Invoke-SgApply {
     $cfg = Get-SgConfig
     if ($Mode -and $cfg.mode -ne $Mode) { $cfg.mode = $Mode; Save-SgConfig $cfg; Write-SgLog "mode set to $Mode" }
     if (-not $SkipAppLocker) { Set-SgAppLocker -Cfg $cfg }
+    try { Set-SgDevices -Cfg $cfg } catch { Write-SgLog "devices step failed (the rest of the apply goes on): $($_.Exception.Message)" }
     $users = @(Get-SgStudyUsers); if ($OnlyUser) { $users = @($OnlyUser) }
     foreach ($u in $users) { Invoke-SgApplyUser -User $u -Cfg $cfg -OnlineOnly:$OnlineOnly }
     # Keyboards (see "keyboards for the children's accounts"): study AND free-time accounts, signed-out ones only, so never
@@ -1158,4 +1220,4 @@ Export-ModuleMember -Function Remove-SgUserPolicies, Get-SgConfig, Save-SgConfig
   Add-SgUrl, Remove-SgUrl, Add-SgShare, ConvertTo-SgSharePattern, ConvertTo-SgChromeFilter, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
   Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id,
   Get-SgInstalledAppx, Find-SgAppxForPath, Add-SgAppx, Set-SgAppxEnabled, Remove-SgAppx,
-  Get-SgKeyboardTags, Get-SgKeyboardState, Add-SgKeyboard, Remove-SgKeyboard, Set-SgKeyboards, Get-SgKbSeq, Get-SgKbLanguages, Get-SgKbDone, Set-SgKbDone, Invoke-SgKeyboardTool
+  Get-SgKeyboardTags, Get-SgKeyboardState, Add-SgKeyboard, Remove-SgKeyboard, Set-SgKeyboards, Get-SgKbSeq, Get-SgKbLanguages, Get-SgKbDone, Set-SgKbDone, Invoke-SgKeyboardTool, Get-SgDevices, Set-SgDevices

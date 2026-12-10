@@ -357,6 +357,252 @@ $links
   Set-Content -Path (Join-Path $dir "$User.html") -Value $html -Encoding UTF8
 }
 
+# ---------------------------------------------------------------- keyboards for the children's accounts (e.g. Arabic)
+# Windows keeps the list of keyboards in each user's OWN registry hive, so there is no setting "for all users". These
+# functions write into a hive that Invoke-SgHive has opened the same entries Windows itself writes when the keyboard is added in
+# Settings (compared with a real Windows 11 profile that already had Arabic (Egypt): same keys, same value types). The list of
+# keyboards to add is config.json "keyboards" (default Arabic (Egypt); an empty list switches it off).
+# Rules: only for accounts that are SIGNED OUT (the input services of a signed-in account would not notice a registry change
+# made behind their back), and only for a profile that already has a keyboard list (Windows builds it at the first sign-in; an
+# account that never signed in is skipped and done at the next full apply). Before a change the touched keys are exported to
+# data\keyboard-backup. Adding is idempotent; Remove-SgKeyboard takes it away again.
+$script:SgKeyboards = @{
+  'ar-EG' = @{ Label = 'Arabic (Egypt)'; Tip = '0C01:00000401'; Preload = '00000c01'; Klid = '00000401'; Hkl = [int]0x04010C01; Name = '@Winlangdb.dll,-1012' }
+}
+$script:SgTsfProfile = '{34745C63-B2F0-4784-8B67-5E12C8701A31}'
+$script:SgZeroGuid = '{00000000-0000-0000-0000-000000000000}'
+
+function Get-SgKeyboardTags {
+  param($Cfg)
+  if ($Cfg.PSObject.Properties['keyboards']) { return @($Cfg.keyboards | Where-Object { $_ }) }
+  return @('ar-EG')
+}
+
+function Get-SgFreeUsers {
+  @(Get-LocalGroupMember -Group 'FreeUsers' -ErrorAction SilentlyContinue |
+    Where-Object { $_.ObjectClass -eq 'User' } |
+    ForEach-Object { $_.Name -replace '^[^\\]+\\', '' })
+}
+
+# numbered value lists: Keyboard Layout\Preload (1,2,3 ...) and CTF SortOrder\Language (00000000,00000001 ...)
+function ConvertTo-SgKbNum {
+  param([string]$Name, [bool]$Hex)
+  $n = 0
+  $ci = [Globalization.CultureInfo]::InvariantCulture
+  $ok = if ($Hex) { [int]::TryParse($Name, [Globalization.NumberStyles]::HexNumber, $ci, [ref]$n) } else { [int]::TryParse($Name, [Globalization.NumberStyles]::Integer, $ci, [ref]$n) }
+  if ($ok) { return $n }
+  return $null
+}
+
+function Get-SgKbSeq {
+  param([string]$Key, [bool]$Hex)
+  if (-not (Test-Path -LiteralPath $Key)) { return @() }
+  $k = Get-Item -LiteralPath $Key
+  $rows = @()
+  foreach ($name in $k.GetValueNames()) {
+    $num = ConvertTo-SgKbNum $name $Hex
+    if ($null -ne $num) { $rows += [pscustomobject]@{ N = $num; V = [string]$k.GetValue($name) } }
+  }
+  return @($rows | Sort-Object N | ForEach-Object { $_.V })
+}
+
+function Set-SgKbSeq {
+  param([string]$Key, [string[]]$Values, [bool]$Hex)
+  if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  $k = Get-Item -LiteralPath $Key
+  foreach ($name in $k.GetValueNames()) {
+    if ($null -ne (ConvertTo-SgKbNum $name $Hex)) { Remove-ItemProperty -LiteralPath $Key -Name $name -Force }
+  }
+  $i = if ($Hex) { 0 } else { 1 }
+  foreach ($v in $Values) {
+    $name = if ($Hex) { '{0:x8}' -f $i } else { "$i" }
+    New-ItemProperty -LiteralPath $Key -Name $name -Value $v -PropertyType String -Force | Out-Null
+    $i++
+  }
+}
+
+function Get-SgKbLanguages {
+  param([string]$Root)
+  $up = "$Root\Control Panel\International\User Profile"
+  if (-not (Test-Path -LiteralPath $up)) { return @() }
+  return @((Get-ItemProperty -LiteralPath $up).Languages | Where-Object { $_ })
+}
+
+# 'present', 'absent' or 'partial' (some of the entries only)
+function Get-SgKeyboardState {
+  param([string]$Root, [string]$Tag)
+  $kb = $script:SgKeyboards[$Tag]
+  $pre  = @(Get-SgKbSeq "$Root\Keyboard Layout\Preload" $false) -contains $kb.Preload
+  $lang = @(Get-SgKbLanguages $Root) -contains $Tag
+  $tip  = Test-Path -LiteralPath "$Root\Control Panel\International\User Profile\$Tag"
+  if ($pre -and $lang -and $tip) { return 'present' }
+  if (-not ($pre -or $lang -or $tip)) { return 'absent' }
+  return 'partial'
+}
+
+function Add-SgKeyboard {
+  param([string]$Root, [string]$Tag)
+  $kb = $script:SgKeyboards[$Tag]
+  $up = "$Root\Control Panel\International\User Profile"
+  $langs = @(Get-SgKbLanguages $Root)
+  $pre = @(Get-SgKbSeq "$Root\Keyboard Layout\Preload" $false)
+  if ($langs.Count -eq 0 -or $pre.Count -eq 0) { throw 'this profile has no keyboard list yet (Windows builds it at the first sign-in); it is added at the next full apply after that' }
+  $notes = @()
+
+  if ($pre -notcontains $kb.Preload) { Set-SgKbSeq "$Root\Keyboard Layout\Preload" ($pre + $kb.Preload) $false }
+  $sub = "$Root\Keyboard Layout\Substitutes"
+  if (-not (Test-Path -LiteralPath $sub)) { New-Item -Path $sub -Force | Out-Null }
+  New-ItemProperty -LiteralPath $sub -Name $kb.Preload -Value $kb.Klid -PropertyType String -Force | Out-Null
+
+  if ($langs -notcontains $Tag) { New-ItemProperty -LiteralPath $up -Name 'Languages' -Value ([string[]]($langs + $Tag)) -PropertyType MultiString -Force | Out-Null }
+  $ak = "$up\$Tag"
+  if (-not (Test-Path -LiteralPath $ak)) { New-Item -Path $ak -Force | Out-Null }
+  New-ItemProperty -LiteralPath $ak -Name $kb.Tip -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $ak -Name 'CachedLanguageName' -Value $kb.Name -PropertyType String -Force | Out-Null
+
+  $lk = "$Root\Software\Microsoft\CTF\SortOrder\Language"
+  if (Test-Path -LiteralPath $lk) {
+    $l = @(Get-SgKbSeq $lk $true)
+    if ($l -notcontains $kb.Preload) { Set-SgKbSeq $lk ($l + $kb.Preload) $true }
+    $p = "$Root\Software\Microsoft\CTF\SortOrder\AssemblyItem\0x$($kb.Preload)\$script:SgTsfProfile\00000000"
+    if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null }
+    New-ItemProperty -LiteralPath $p -Name 'CLSID' -Value $script:SgZeroGuid -PropertyType String -Force | Out-Null
+    New-ItemProperty -LiteralPath $p -Name 'KeyboardLayout' -Value $kb.Hkl -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -LiteralPath $p -Name 'Profile' -Value $script:SgZeroGuid -PropertyType String -Force | Out-Null
+  } else { $notes += 'no TSF sort order yet (Windows builds it at the next sign-in)' }
+  return $notes
+}
+
+function Remove-SgKeyboard {
+  param([string]$Root, [string]$Tag)
+  $kb = $script:SgKeyboards[$Tag]
+  $up = "$Root\Control Panel\International\User Profile"
+  $pre = @(Get-SgKbSeq "$Root\Keyboard Layout\Preload" $false)
+  if ($pre -contains $kb.Preload) { Set-SgKbSeq "$Root\Keyboard Layout\Preload" @($pre | Where-Object { $_ -ne $kb.Preload }) $false }
+  $sub = "$Root\Keyboard Layout\Substitutes"
+  if (Test-Path -LiteralPath $sub) {
+    Remove-ItemProperty -LiteralPath $sub -Name $kb.Preload -Force -ErrorAction SilentlyContinue
+    if ((Get-Item -LiteralPath $sub).ValueCount -eq 0 -and @(Get-ChildItem -LiteralPath $sub).Count -eq 0) { Remove-Item -LiteralPath $sub -Force }
+  }
+  $langs = @(Get-SgKbLanguages $Root)
+  if ($langs -contains $Tag) { New-ItemProperty -LiteralPath $up -Name 'Languages' -Value ([string[]]@($langs | Where-Object { $_ -ne $Tag })) -PropertyType MultiString -Force | Out-Null }
+  if (Test-Path -LiteralPath "$up\$Tag") { Remove-Item -LiteralPath "$up\$Tag" -Recurse -Force }
+  $lk = "$Root\Software\Microsoft\CTF\SortOrder\Language"
+  if (Test-Path -LiteralPath $lk) {
+    $l = @(Get-SgKbSeq $lk $true)
+    if ($l -contains $kb.Preload) { Set-SgKbSeq $lk @($l | Where-Object { $_ -ne $kb.Preload }) $true }
+  }
+  $ai = "$Root\Software\Microsoft\CTF\SortOrder\AssemblyItem\0x$($kb.Preload)"
+  if (Test-Path -LiteralPath $ai) { Remove-Item -LiteralPath $ai -Recurse -Force }
+}
+
+# Exports the keys a keyboard change touches (a .reg file each), so a change can be inspected or undone by hand.
+function Backup-SgKeyboardKeys {
+  param([string]$Root, [string]$User)
+  $dir = Join-Path $script:SgRoot 'data\keyboard-backup'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $hk = $Root -replace '^Registry::', ''
+  foreach ($part in 'Keyboard Layout', 'Control Panel\International\User Profile', 'Software\Microsoft\CTF\SortOrder') {
+    if (-not (Test-Path -LiteralPath "$Root\$part")) { continue }          # nothing to save (reg.exe would complain, and a complaint must not stop the change)
+    $f = Join-Path $dir ('{0}-{1}-{2}.reg' -f $User, $stamp, ($part -replace '[^A-Za-z]', ''))
+    $ea = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & reg.exe export "$hk\$part" $f /y 2>$null | Out-Null } catch { } finally { $ErrorActionPreference = $ea }
+  }
+}
+
+# "Already handled" marker: data\keyboard-done.json holds "<account SID>|<keyboard>" once Study Guard has dealt with that
+# account's keyboard (added it, or found it there, or the parent removed it with Set-ChildKeyboards.ps1). A routine apply then
+# does not open that account's registry file again, and a keyboard taken away later (by the parent or the child) stays away.
+# Keyed by SID, so a deleted and re-created account is provisioned again. Set-ChildKeyboards.ps1 (add) ignores the marker.
+function Get-SgKbDone {
+  $p = Join-Path $script:SgRoot 'data\keyboard-done.json'
+  if (-not (Test-Path -LiteralPath $p)) { return @() }
+  # (Windows PowerShell 5.1 hands a JSON array on as ONE object, so it is kept in a variable and enumerated from there)
+  try { $j = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; return @($j | ForEach-Object { $_ } | Where-Object { $_ }) } catch { return @() }
+}
+function Set-SgKbDone {
+  param([string[]]$Keys)
+  $dir = Join-Path $script:SgRoot 'data'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  ConvertTo-Json -InputObject @($Keys | Where-Object { $_ } | Select-Object -Unique) | Set-Content -LiteralPath (Join-Path $dir 'keyboard-done.json') -Encoding ASCII
+}
+
+# Adds the keyboards in $Tags to the hive at $Root. $Live = the account is signed in right now (hive already loaded by Windows).
+# Returns the keyboards that are in place afterwards (already there, or just added).
+function Set-SgKeyboards {
+  param([string]$Root, [string]$User, [bool]$Live, [string[]]$Tags)
+  $inPlace = @()
+  foreach ($tag in $Tags) {
+    $kb = $script:SgKeyboards[$tag]
+    if (-not $kb) { Write-SgLog ("keyboard '{0}' is not supported (supported: {1})" -f $tag, (($script:SgKeyboards.Keys | Sort-Object) -join ', ')); continue }
+    if ((Get-SgKeyboardState -Root $Root -Tag $tag) -eq 'present') { $inPlace += $tag; continue }
+    if ($Live) { Write-SgLog "keyboard $($kb.Label) not added for ${User}: signed in right now (it is added at the next full apply while signed out)"; continue }
+    try {
+      Backup-SgKeyboardKeys -Root $Root -User $User
+      $notes = @(Add-SgKeyboard -Root $Root -Tag $tag)
+      $after = Get-SgKeyboardState -Root $Root -Tag $tag
+      if ($after -eq 'present') { $inPlace += $tag; Write-SgLog ("keyboard $($kb.Label) added: $User" + $(if ($notes.Count) { ' (' + ($notes -join '; ') + ')' } else { '' })) }
+      else { Write-SgLog "keyboard $($kb.Label) CHECK FAILED for ${User}: state after the change is '$after'" }
+    } catch { Write-SgLog "keyboard $($kb.Label) NOT added for ${User}: $($_.Exception.Message)" }
+  }
+  return $inPlace
+}
+
+# Opens the account's hive (signed-out accounts only get written) and runs Set-SgKeyboards. Never stops the rest of an apply.
+function Invoke-SgApplyKeyboards {
+  param([string]$User, $Cfg)
+  $tags = @(Get-SgKeyboardTags $Cfg)
+  if ($tags.Count -eq 0) { return }
+  try {
+    $sid = Get-SgUserSid $User
+    $done = @(Get-SgKbDone)
+    $todo = @($tags | Where-Object { $done -notcontains "$sid|$_" })
+    if ($todo.Count -eq 0) { return }
+    $script:SgKbInPlace = @()
+    [void](Invoke-SgHive -User $User -Do {
+      param($root, $hsid)
+      $script:SgKbInPlace = @(Set-SgKeyboards -Root $root -User $User -Live ([bool]($root -like "*\$hsid")) -Tags $todo)
+    })
+    if ($script:SgKbInPlace.Count) { Set-SgKbDone (@($done) + @($script:SgKbInPlace | ForEach-Object { "$sid|$_" })) }
+  } catch { Write-SgLog "keyboard step FAILED for ${User}: $($_.Exception.Message)" }
+}
+
+# For Set-ChildKeyboards.ps1: -Mode check (read only), add (same as the apply step) or remove, for the study and free-time accounts.
+function Invoke-SgKeyboardTool {
+  param([ValidateSet('check', 'add', 'remove')][string]$Mode = 'add', [string[]]$Only)
+  $cfg = Get-SgConfig
+  $users = @((@(Get-SgStudyUsers) + @(Get-SgFreeUsers)) | Select-Object -Unique)
+  if ($Only) { $users = @($users | Where-Object { $Only -contains $_ }) }
+  if ($users.Count -eq 0) { Write-Host 'No study or free-time accounts to work on.'; return }
+  $tags = if ($Mode -eq 'add') { @(Get-SgKeyboardTags $cfg) } else { @($script:SgKeyboards.Keys | Sort-Object) }
+  if ($Mode -eq 'add' -and $tags.Count -eq 0) { Write-Host 'config.json has "keyboards": [] - nothing to add.'; return }
+  $script:SgKbMarks = @()
+  foreach ($u in $users) {
+    try {
+      $sid = Get-SgUserSid $u
+      $ok = Invoke-SgHive -User $u -Do {
+        param($root, $hsid)
+        $live = [bool]($root -like "*\$hsid")
+        foreach ($t in $tags) {
+          $state = Get-SgKeyboardState -Root $root -Tag $t
+          $label = $script:SgKeyboards[$t].Label
+          if ($Mode -eq 'check') { Write-Host ('  {0,-18} {1}: {2}{3}' -f $u, $label, $state, $(if ($live) { ' (signed in now)' } else { '' })) }
+          elseif ($Mode -eq 'add') {
+            $in = @(Set-SgKeyboards -Root $root -User $u -Live $live -Tags @($t))
+            if ($in -contains $t) { $script:SgKbMarks += "$sid|$t" }
+            Write-Host ('  {0,-18} {1}: now {2}' -f $u, $label, (Get-SgKeyboardState -Root $root -Tag $t))
+          }
+          elseif ($live) { Write-Host ('  {0,-18} {1}: signed in now - sign out, wait a minute, run again' -f $u, $label) }
+          elseif ($state -eq 'absent') { $script:SgKbMarks += "$sid|$t"; Write-Host ('  {0,-18} {1}: was not there' -f $u, $label) }
+          else { Backup-SgKeyboardKeys -Root $root -User $u; Remove-SgKeyboard -Root $root -Tag $t; $script:SgKbMarks += "$sid|$t"; Write-Host ('  {0,-18} {1}: removed (now {2})' -f $u, $label, (Get-SgKeyboardState -Root $root -Tag $t)) }
+        }
+      }
+    } catch { Write-Host ('  {0,-18} FAILED: {1}' -f $u, $_.Exception.Message) }
+  }
+  if ($Mode -ne 'check' -and $script:SgKbMarks.Count) { Set-SgKbDone (@(Get-SgKbDone) + @($script:SgKbMarks)) }
+}
+
 function Invoke-SgApplyUser {
   param([string]$User, $Cfg, [switch]$OnlineOnly)
   Write-SgStartPage -Cfg $Cfg -User $User
@@ -381,6 +627,12 @@ function Invoke-SgApply {
     if (-not $SkipAppLocker) { Set-SgAppLocker -Cfg $cfg }
     $users = @(Get-SgStudyUsers); if ($OnlyUser) { $users = @($OnlyUser) }
     foreach ($u in $users) { Invoke-SgApplyUser -User $u -Cfg $cfg -OnlineOnly:$OnlineOnly }
+    # Keyboards (see "keyboards for the children's accounts"): study AND free-time accounts, signed-out ones only, so never
+    # in the boot/sign-in runs (-OnlineOnly), which must not open any account's registry file.
+    if (-not $OnlineOnly) {
+      $kbUsers = if ($OnlyUser) { @($OnlyUser) } else { @((@($users) + @(Get-SgFreeUsers)) | Select-Object -Unique) }
+      foreach ($u in $kbUsers) { Invoke-SgApplyKeyboards -User $u -Cfg $cfg }
+    }
   } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 }
 
@@ -873,4 +1125,5 @@ function Get-SgStartupHelpers {
 Export-ModuleMember -Function Remove-SgUserPolicies, Get-SgConfig, Save-SgConfig, Build-SgAppLockerXml, Invoke-SgApply, Get-SgStudyUsers, Write-SgLog, Get-SgProp, Test-SgScope, Set-SgAppLocker,
   Add-SgUrl, Remove-SgUrl, Add-SgShare, ConvertTo-SgSharePattern, ConvertTo-SgChromeFilter, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
   Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id,
-  Get-SgInstalledAppx, Find-SgAppxForPath, Add-SgAppx, Set-SgAppxEnabled, Remove-SgAppx
+  Get-SgInstalledAppx, Find-SgAppxForPath, Add-SgAppx, Set-SgAppxEnabled, Remove-SgAppx,
+  Get-SgKeyboardTags, Get-SgKeyboardState, Add-SgKeyboard, Remove-SgKeyboard, Set-SgKeyboards, Get-SgKbSeq, Get-SgKbLanguages, Get-SgKbDone, Set-SgKbDone, Invoke-SgKeyboardTool

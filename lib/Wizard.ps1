@@ -402,6 +402,14 @@ function Read-WizCurfew([scriptblock]$Ask) {
   }
 }
 
+function Read-WizKeyboards([scriptblock]$Ask) {
+  Write-WizHead 'Keyboards'
+  Write-WizInfo 'Windows keeps one keyboard list per user. Study Guard can add the Arabic (Egypt) keyboard to every child account,'
+  Write-WizInfo 'so the children can type Arabic (they switch with Win+Space). Nothing is downloaded. Change it later in config.json ("keyboards").'
+  if (Read-WizYesNo $Ask 'Add the Arabic keyboard to the children''s accounts?' $true) { return @('ar-EG') }
+  return @()
+}
+
 # ------------------------------------------------------------------------------------------------ build config.json
 function Set-WizProp($Obj, [string]$Name, $Value) {
   if ($Obj.PSObject.Properties[$Name]) { $Obj.$Name = $Value } else { $Obj | Add-Member -NotePropertyName $Name -NotePropertyValue $Value }
@@ -419,6 +427,7 @@ function New-WizConfig($Template, $Ans) {
   Set-WizProp $c 'web' $web
   Set-WizProp $c 'network' ([pscustomobject]@{ mode = $Ans.Network.Mode; ip = $Ans.Network.Ip; prefix = $Ans.Network.Prefix; gateway = $Ans.Network.Gateway; dns = @($Ans.Network.Dns) })
   Set-WizProp $c 'freetime' $Ans.Curfew
+  if ($Ans.ContainsKey('Keyboards')) { Set-WizProp $c 'keyboards' @($Ans.Keyboards) }
   Set-WizProp $c 'urls' @($Ans.Urls)
   # apps: what the template has, with the Office programs switched on or off, plus the extras and the programs the parent picked
   $apps = @()
@@ -467,6 +476,7 @@ function Show-WizSummary($A, $Cfg) {
   Write-WizInfo ('Programs       : ' + ($on -join ', ') + $wa)
   if (@($A.Programs.Components).Count) { Write-WizInfo ('Start-up helpers allowed: ' + ((@($A.Programs.Components | ForEach-Object { $_.name })) -join ', ')) }
   if ($A.Curfew.enabled) { Write-WizInfo ("Free time      : closed {0} - {1}" -f $A.Curfew.start, $A.Curfew.end) } else { Write-WizInfo 'Free time      : no curfew' }
+  if ($A.ContainsKey('Keyboards')) { Write-WizInfo ('Keyboards      : ' + $(if (@($A.Keyboards).Count) { 'Arabic (Egypt) is added to the children''s accounts' } else { 'none added' })) }
   Write-WizInfo ('Rules start    : ' + $(if ($A.Mode -eq 'enforce') { 'protect now' } else { 'watch first (nothing blocked until Finish-Trial.ps1)' }))
 }
 
@@ -485,6 +495,7 @@ function Invoke-SetupWizard {
     $A.Urls     = @(Read-WizWebsites $Ask $Presets)
     $A.Programs = Read-WizPrograms $Ask $Presets $Installed $Helpers $PlanFn $OfficeDir $StoreApps
     $A.Curfew   = Read-WizCurfew $Ask
+    $A.Keyboards = @(Read-WizKeyboards $Ask)
     $A.Mode     = Read-WizMode $Ask
     $cfg = New-WizConfig $Template $A
     Show-WizSummary $A $cfg

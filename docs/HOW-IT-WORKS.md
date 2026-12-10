@@ -90,11 +90,24 @@ runs it) and leaves out frameworks, runtimes and risky tools (Terminal, Store, i
 ## `config.json`
 
 `mode` (`audit` records what would be blocked, `enforce` blocks) - `parents` (local accounts allowed to run everything) - `dashboard_logins` (names that may sign in to the dashboard) -
-`children` (name, study account, free account) - `network` (`mode` static|keep, `ip`, `prefix`, `gateway`, `dns`: what the setup applies) - `freetime` (`enabled`, `start`, `end`: the starting curfew) -
+`children` (name, study account, free account) - `network` (`mode` static|keep, `ip`, `prefix`, `gateway`, `dns`: what the setup applies) - `freetime` (`enabled`, `start`, `end`: the starting curfew) - `keyboards` (keyboards added to the children's accounts; default `["ar-EG"]`, `[]` = none; a config without the key gets the default) -
 `web` (`port`, `allowed_cidrs`, optional `manage_users`) - `apps` (name, exe, folder rule paths, `scope` = `all` or a list of study accounts, optional `suite`/`deny`/`enabled`/`custom`) -
 `appx` (packaged apps) - `suites` (Office folders) - `components` (helpers the OS/Office/audio/startup programs need) - `appx_system_publishers`, `appx_deny`, `extra_deny` -
 `urls` (Chrome patterns, `show` = listed on the start page) - `guard`. Edit it through the Manager or Manage; hand edits need `Apply-StudyGuard.ps1` afterwards.
 `program/StudyGuard/config.default.json` is the generic starting point the setup questions fill in.
+
+## Keyboards (Arabic) for the children's accounts
+
+Windows has no "for all users" keyboard list: it lives in each user's own hive (`Keyboard Layout\Preload` + `Substitutes`, `Control Panel\International\User Profile` with a `Languages` list and one key per language,
+and the text-services order under `Software\Microsoft\CTF\SortOrder`). `Invoke-SgApply` (full applies only, never the boot/sign-in runs) therefore opens the hive of every study **and** free-time account
+through `Invoke-SgHive`, and `Set-SgKeyboards` writes the entries Windows itself writes for "Arabic (Egypt)" with the Arabic 101 layout (`0C01:00000401`). The values and types were taken from a real Windows 11 profile that had it,
+and `dev/test-keyboards.ps1` compares them entry by entry.
+Rules that keep it safe: only **signed-out** accounts are written (the input services of a signed-in account would not notice a registry change); an account with no keyboard list yet (never signed in) is refused and done at the next full apply;
+the touched keys are exported to `data\keyboard-backup` first; the result is read back and logged (`keyboard ... added: <account>` in `apply.log`); adding is idempotent; `Remove-SgKeyboard` undoes it exactly (tested).
+`data\keyboard-done.json` holds `<SID>|<keyboard>` once an account has been handled, so routine applies do not reopen the registry files of the children (an account that is just signing in must never find its file already loaded)
+and a keyboard removed later stays removed. The marker is keyed by SID, so a re-created account is provisioned again. `Set-ChildKeyboards.ps1` (-Check, add, -Remove, -Only) ignores the marker for an explicit add.
+Not verified: a freshly created account. Windows builds its keyboard list at the first sign-in, so an account made by the setup has none until then and gets the keyboard at the first full apply after that.
+Only `ar-EG` is in the catalogue (`$script:SgKeyboards`); another keyboard needs the same comparison with a real profile before it is added.
 
 ## Rebuild (what `Setup-StudyLaptop.ps1` does)
 
@@ -111,6 +124,7 @@ tasks, firewall -> rules (enforce on a new install unless "watch first" was chos
 - The setup questions are tested with scripted answers (every question goes through an `$Ask` scriptblock), including invalid input; `Setup-StudyLaptop.ps1 -DryRun` runs the whole flow without changing anything.
 - The request queue (`sg_requests.py`) is plain Python and tested with an in-memory database; `Invoke-SgRequest.ps1 -SkipApply` and `$env:SG_ROOT` let the PowerShell side run against a scratch folder.
 - Shared folders: `python dev/test_requests.py` (dashboard-side rules) and `powershell -File dev\test-share.ps1` (the same table on the PowerShell side, plus what is written into the Chrome policy and the start page, using a scratch registry key).
+- Keyboards: `powershell -File dev\test-keyboards.ps1` (entries compared with what Windows wrote, add/remove/partial/refusal cases, signed-in accounts left alone, backups, the marker file) on a scratch registry key. The part that opens real accounts' files (`Invoke-SgHive`) is the one Study Guard already uses for the Chrome policy; the test does not exercise it.
 - The dashboard can be previewed and tested with fake data (`dev/sg_demo.py`, Flask test client: login, unlock, CSRF, every request type, rejection of bad input, lockout).
 - Not run on a fresh Windows install; run `-DryRun` first on any new machine.
 

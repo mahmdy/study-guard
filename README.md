@@ -50,7 +50,7 @@ You can press **Enter** to accept the suggestion in [brackets]; nothing is chang
 5. **Programs** they may run: Chrome is always allowed; you choose which Office programs, whether to install Zoom or Notepad++, which of the other
    programs already on the laptop to allow (it shows only safe, digitally signed ones), and you can type other program names. It also finds the small
    helpers Windows starts by itself (audio, touchpad ...) so the children do not get error messages at sign-in.
-6. **Free-time hours** (default 00:00-08:00) and **when the rules start**: *protect now*, or *watch first* (nothing is blocked; the dashboard shows what
+6. **Free-time hours** (default 00:00-08:00), **keyboards** (the Arabic keyboard is added to every child account unless you say no) and **when the rules start**: *protect now*, or *watch first* (nothing is blocked; the dashboard shows what
    *would* be blocked so you can adjust - run `Finish-Trial.ps1` when you are happy).
 7. **Passwords**: the children's Windows passwords and your dashboard passwords. You type them; nobody else ever sees them. The children cannot change theirs.
 
@@ -75,6 +75,10 @@ Allow one folder, written the way Windows shows it (for example `\\192.168.1.20\
 network is accepted (an address like `192.168.x.x` or a short name like `NAS`). The network device must also accept the sign-in of the child's Windows account; Study Guard does not store network passwords.
 Chrome can only match the folder *path*, not the computer: a folder with the same share and folder names on another computer would be opened too. Chrome compares the path with exact capital letters while Windows does not, so Study Guard allows the spelling you typed plus all-lowercase, Capitalised and ALL-CAPS; a mixed spelling such as `SchoolFiles` must be typed exactly as the share shows it.
 
+**Arabic keyboard:** Windows keeps the keyboard list per user, so Study Guard adds the Arabic (Egypt) keyboard to each child's own settings (study and free-time accounts), by default. The children switch with `Win` + `Space`.
+It is added while the account is signed out; an account that has never signed in has no keyboard list yet and gets it at the next full apply after its first sign-in (any change in Manage, or `Set-ChildKeyboards.ps1`).
+`Set-ChildKeyboards.ps1 -Check` shows who has it, `-Remove` takes it away (and it stays away); to switch the feature off set `"keyboards": []` in `config.json`.
+
 **Free time** - on the dashboard: extend a child's evening (+15 min, +30 min, +1 hour), cancel an extension, or change the hours (Settings).
 
 **Passwords** - `Set-ChildPasswords.ps1` / `Set-DashboardPasswords.ps1` in `C:\Program Files\StudyGuard` (administrator PowerShell).
@@ -93,6 +97,7 @@ Chrome can only match the folder *path*, not the computer: a folder with the sam
 | A child cannot open a website they need | Dashboard > Manage > Allow a new website. Some sites sign in through a second address: allow that too. |
 | A program does not start | Dashboard > Manage > Programs (it must be installed **for all users**, in `C:\Program Files`, and be digitally signed). A Windows app such as Photos: Manage > "Allow a Windows app". |
 | A PDF on the network will not open | Dashboard > Manage > "Allow a shared folder on your network" (`\\server\share\folder`). If Chrome then asks for a sign-in or says access is denied, the NAS is refusing the child's Windows account: that is set on the NAS, not in Study Guard. |
+| A child has no Arabic keyboard | The account must have signed in once and be signed out. Then run `Set-ChildKeyboards.ps1 -Check` (administrator PowerShell, in `C:\Program Files\StudyGuard`) and, if it says absent, run it again without `-Check`. Accounts that are signed in are skipped. |
 | "This executable is not signed" | Windows (Store) apps are signed as a package, not file by file: use **Allow a Windows app** (dashboard) or **Add Windows app** (Manager), not a file path under `C:\Program Files\WindowsApps`. |
 | Dashboard shows a yellow "cannot read its settings" banner | Study Guard Manager on the laptop > Status > Re-apply everything now |
 | Dashboard does not open | Is the laptop on and awake, on the home network, at the address shown in the summary? Add the `:8443`. |

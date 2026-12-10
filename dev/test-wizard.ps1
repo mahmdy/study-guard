@@ -33,7 +33,7 @@ $a1 = @('', '', 'abc', '192.168.2.5', '192.168.1.1', '192.168.1.0', '',
         '2', 'Sara', '', '', 'Omar', 'taken', '', 'Omar', 'omar-s', '', '',
         '1,6,8-9', 'school.example.com, Bad Site', 'school.example.com, https://Learn.Example.org/',
         '', 'n', '1', '3', 'audacity, nonexistent', '2', '',
-        '8', '22:30-07:00', '3', '2', 'y')
+        '8', '22:30-07:00', 'maybe', 'n', '3', '2', 'y')
 $r = Run-Wizard $a1 $net $inUse
 $c = $r.Config
 Check 'mode is audit (watch first)' ($c.mode -eq 'audit')
@@ -59,10 +59,11 @@ Check 'start-up helper added to components' (@($c.components | Where-Object { $_
 Check 'curfew' ($c.freetime.enabled -and $c.freetime.start -eq '22:30' -and $c.freetime.end -eq '07:00')
 Check 'extras installed list' ((@($r.Answers.Programs.Extras) -join ',') -eq 'zoom')
 $json = $c | ConvertTo-Json -Depth 12; $back = $json | ConvertFrom-Json
+Check 'keyboards: "maybe" is not an answer, "n" = none added, saved as an empty array' (($global:asked -join "`n" -match 'Add the Arabic keyboard.*=> maybe') -and @($c.keyboards).Count -eq 0 -and ($json -match '"keyboards":\s*\[\s*\]'))
 Check 'config survives JSON round trip' (@($back.children).Count -eq 2 -and @($back.urls).Count -eq @($c.urls).Count)
 
 Write-Host "`n######## SCENARIO 2: minimal answers, no fixed address, one child, one parent, no curfew; first confirmation says no"
-$minimal = @('n', '', 'n', '', 'Lina') + (@('') * 11) + @('none', '')
+$minimal = @('n', '', 'n', '', 'Lina') + (@('') * 11) + @('none', '', '')
 $a2 = $minimal + @('n') + $minimal + @('y')
 $r = Run-Wizard $a2 $net $inUse
 $c = $r.Config
@@ -73,13 +74,14 @@ Check 'default manager name = admin account (lowercase)' ((@($c.dashboard_logins
 Check 'single child and single login stay JSON arrays' (($json -match '"children":\s*\[') -and ($json -match '"dashboard_logins":\s*\['))
 Check 'no websites chosen -> empty array, not null' ($json -match '"urls":\s*\[\s*\]')
 Check 'no curfew' (-not $c.freetime.enabled)
+Check 'default keyboards: Arabic (Egypt), kept as a JSON array' ((@($c.keyboards) -join ',') -eq 'ar-EG' -and $json -match '"keyboards":\s*\[')
 Check 'default mode is protect now (enforce)' ($c.mode -eq 'enforce')
 Check 'default Office programs 1,2,3' ((@($c.apps | Where-Object { $_.suite -eq 'office' -and $_.enabled } | ForEach-Object { $_.name }) -join ',') -eq 'Microsoft Word,Microsoft Excel,Microsoft PowerPoint')
 Check 'default allows Calculator/Snipping/Paint' (@($c.appx | Where-Object { $_.enabled }).Count -eq 3)
 Check 'no manage_users restriction with a single parent' (-not $c.web.PSObject.Properties['manage_users'])
 
 Write-Host "`n######## SCENARIO 3: not connected to a network - everything typed"
-$a3 = @('', '10.0.0.1', '', '', 'n', '', 'Kim') + (@('') * 11) + @('none', '', 'y')
+$a3 = @('', '10.0.0.1', '', '', 'n', '', 'Kim') + (@('') * 11) + @('none', '', '', 'y')
 $r = Run-Wizard $a3 $null { param($ip) $false }
 $c = $r.Config
 Check 'manual network: suggestion 10.0.0.150, cidr 10.0.0.0/24' ($c.network.ip -eq '10.0.0.150' -and (@($c.web.allowed_cidrs) -join ',') -eq '10.0.0.0/24' -and $c.network.gateway -eq '10.0.0.1')
@@ -93,14 +95,14 @@ $store = @(
   [pscustomobject]@{ Name = 'Notepad'; Product = 'Microsoft.WindowsNotepad'; Publisher = $ms },
   [pscustomobject]@{ Name = 'Camera'; Product = 'Microsoft.WindowsCamera'; Publisher = $ms },
   [pscustomobject]@{ Name = 'Calculator'; Product = 'Microsoft.WindowsCalculator'; Publisher = $ms })      # offered sorted by name: 1 Calculator 2 Camera 3 Notepad 4 Paint 5 Photos 6 Snipping Tool
-$a4 = @('n', '', 'n', '', 'Lina') + (@('') * 6) + @('2,5') + (@('') * 4) + @('none', '', 'y')
+$a4 = @('n', '', 'n', '', 'Lina') + (@('') * 6) + @('2,5') + (@('') * 4) + @('none', '', '', 'y')
 $r = Run-Wizard $a4 $net $inUse $store
 $c = $r.Config
 $on = @($c.appx | Where-Object { $_.enabled } | ForEach-Object { $_.product })
 Check 'chosen Windows apps (Camera, Photos) are allowed with the real publisher' (($on -contains 'Microsoft.WindowsCamera') -and ($on -contains 'Microsoft.Windows.Photos') -and (@($c.appx | Where-Object { $_.product -eq 'Microsoft.Windows.Photos' })[0].publisher -eq $ms))
 Check 'Calculator, Paint and Snipping Tool stay off when not chosen' (-not ($on -contains 'Microsoft.WindowsCalculator') -and -not ($on -contains 'Microsoft.Paint') -and -not ($on -contains 'Microsoft.ScreenSketch'))
 Check 'a Windows app is never duplicated' (@($c.appx | Group-Object product | Where-Object Count -gt 1).Count -eq 0)
-$a5 = @('n', '', 'n', '', 'Lina') + (@('') * 11) + @('none', '', 'y')                      # defaults: Calculator, Paint, Photos, Snipping Tool
+$a5 = @('n', '', 'n', '', 'Lina') + (@('') * 11) + @('none', '', '', 'y')                      # defaults: Calculator, Paint, Photos, Snipping Tool
 $r = Run-Wizard $a5 $net $inUse $store
 $on = @($r.Config.appx | Where-Object { $_.enabled } | ForEach-Object { $_.product } | Sort-Object)
 Check 'default Windows apps: Calculator, Paint, Photos, Snipping Tool' (($on -join ',') -eq 'Microsoft.Paint,Microsoft.ScreenSketch,Microsoft.Windows.Photos,Microsoft.WindowsCalculator')

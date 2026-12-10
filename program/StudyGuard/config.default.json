@@ -7,6 +7,7 @@
   "children": [],
   "web": { "port": 8443, "allowed_cidrs": ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"] },
   "freetime": { "enabled": true, "start": "00:00", "end": "08:00" },
+  "keyboards": ["ar-EG"],
   "apps": [
     { "name": "Google Chrome",        "exe": "chrome.exe",   "enabled": true, "scope": "all",
       "paths": ["%PROGRAMFILES%\\Google\\Chrome\\*", "%OSDRIVE%\\Program Files (x86)\\Google\\Chrome\\*"] },

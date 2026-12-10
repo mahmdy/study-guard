@@ -8,12 +8,17 @@ from the list of installed programs, and the applier re-scans the machine to res
 import json
 import re
 import time
+import unicodedata
+from urllib.parse import quote
 
-ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
+ACTIONS = ('url_add', 'url_remove', 'url_scope', 'share_add', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
            'appx_add', 'appx_toggle', 'appx_remove', 'appx_scope', 'scan')    # appx_* = Windows (Store) apps such as Photos
 _PATTERN = re.compile(r'^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(/[A-Za-z0-9._~%/-]*)?$')
 _ID = re.compile(r'^[0-9a-f]{12}$')
 _CTRL = re.compile(r'[\x00-\x1f\x7f]')
+_IPV4 = re.compile(r'^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$')
+_SHORT_NAME = re.compile(r'^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$')
+_SHARE_PATTERN = re.compile(r'^file://[a-z0-9.-]{1,64}/([A-Za-z0-9._%-]{1,400}/){1,12}$')   # what normalize_share produces
 
 
 def clean_text(value, limit=60):
@@ -26,6 +31,42 @@ def normalize_pattern(value):
     p = str(value or '').strip().lower()
     p = re.sub(r'^https?://', '', p).rstrip('/')
     return p
+
+
+def normalize_share(path):
+    """A network folder typed as \\\\server\\share\\folder -> {'pattern': 'file://server/share/folder/', 'display', 'name'}.
+
+    The Chrome allow-list entry covers that ONE folder. Same rules as ConvertTo-SgSharePattern in StudyGuard.psm1: only a
+    computer on a home network (private IPv4 address or a short name without dots), no administrative shares, and folder
+    names made of letters (any language), digits, space, dot, dash and underscore.
+    """
+    s = str(path or '').strip()
+    if len(s) > 240:
+        raise ValueError('That folder path is too long.')
+    s = re.sub(r'^file:', '', s, flags=re.I).replace('/', '\\')
+    if not s.startswith('\\\\'):
+        raise ValueError('Type the folder the way Windows shows it, starting with two backslashes, for example \\\\192.168.1.20\\School')
+    parts = s[2:].strip('\\').split('\\')
+    if len(parts) < 2:
+        raise ValueError('Add the share name after the computer, for example \\\\192.168.1.20\\School')
+    host = parts[0].lower()
+    if _IPV4.match(host):
+        o = [int(x) for x in host.split('.')]
+        if any(x > 255 for x in o):
+            raise ValueError('That is not a valid address: %s' % host)
+        if not (o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or (o[0] == 192 and o[1] == 168)):
+            raise ValueError('Only a computer on your own network can be allowed (an address like 192.168.x.x, 10.x.x.x or 172.16-31.x.x).')
+    elif not _SHORT_NAME.match(host):
+        raise ValueError("Use the computer's network address (like 192.168.1.20) or its short name (like NAS, no dots).")
+    enc = []
+    for seg in parts[1:]:
+        if not seg or len(seg) > 80 or seg != seg.strip() or seg.endswith('.') or set(seg) == {'.'}:
+            raise ValueError("That folder name is not allowed: '%s'" % seg)
+        for ch in seg:
+            if not (unicodedata.category(ch) in ('Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Nd') or ch in '_ .-'):
+                raise ValueError("The folder name '%s' contains a character that is not allowed ('%s'). Use letters, digits, space, dot, dash or underscore." % (seg, ch))
+        enc.append(quote(seg, safe=''))
+    return {'pattern': 'file://%s/%s/' % (host, '/'.join(enc)), 'display': '\\\\' + host + '\\' + '\\'.join(parts[1:]), 'name': parts[-1]}
 
 
 def _scope(value, study_users):
@@ -48,6 +89,18 @@ def validate(action, payload, study_users):
     p = payload or {}
     if action == 'scan':
         return {}
+    if action == 'share_add':
+        sh = normalize_share(p.get('path'))
+        return {'path': sh['display'], 'pattern': sh['pattern'], 'name': clean_text(p.get('name')) or sh['name'],
+                'scope': _scope(p.get('scope'), study_users)}
+    raw = str(p.get('pattern') or '').strip()
+    if action in ('url_remove', 'url_scope') and raw.lower().startswith('file://'):    # an allowed shared folder (case matters)
+        if not _SHARE_PATTERN.match(raw) or any(set(seg) == {'.'} for seg in raw[7:].split('/') if seg):
+            raise ValueError('That shared folder is not valid.')
+        out = {'pattern': raw}
+        if action == 'url_scope':
+            out['scope'] = _scope(p.get('scope'), study_users)
+        return out
     if action in ('url_add', 'url_remove', 'url_scope'):
         pat = normalize_pattern(p.get('pattern'))
         host = pat.split('/')[0]
@@ -95,7 +148,8 @@ def describe(action, payload):
     nm = p.get('name', '')
     return {
         'url_add': 'Allow website %s' % p.get('pattern', ''), 'url_remove': 'Stop allowing %s' % p.get('pattern', ''),
-        'url_scope': 'Change who may open %s' % p.get('pattern', ''), 'app_add': 'Allow program "%s"' % nm,
+        'url_scope': 'Change who may open %s' % p.get('pattern', ''), 'share_add': 'Allow shared folder %s' % p.get('path', ''),
+        'app_add': 'Allow program "%s"' % nm,
         'app_toggle': ('Turn on "%s"' if p.get('enabled') else 'Turn off "%s"') % nm,
         'app_remove': 'Remove "%s"' % nm, 'app_scope': 'Change who may use "%s"' % nm,
         'appx_add': 'Allow Windows app "%s"' % nm,

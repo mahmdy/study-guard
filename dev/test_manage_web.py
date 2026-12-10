@@ -145,6 +145,37 @@ post('/manage/act', action='appx_scope', name='Camera', who='some', scope=['sara
 check('change who may use a Windows app', rows()[-1]['action'] == 'appx_scope' and json.loads(rows()[-1]['payload'])['scope'] == ['sara-study'])
 post('/manage/act', action='appx_remove', name='Camera')
 check('remove a Windows app queued', rows()[-1]['action'] == 'appx_remove')
+
+# --- shared network folders (Chrome may open the files in ONE folder)
+check('shared-folder form is on the page', 'Allow a shared folder on your network' in get('/manage') and 'value="share_add"' in get('/manage'))
+n_before = len(rows())
+
+
+def share(folder, **kw):          # (post() already uses the name "path" for the URL, so the form field is sent directly)
+    return c.post('/manage/act', data=dict(csrf=tok(), action='share_add', path=folder, who='all', **kw))
+
+
+share('\\\\192.168.1.20\\School\\Notes 2026', name='School files')
+pl = json.loads(rows()[-1]['payload'])
+check('allow a shared folder queued with the Chrome pattern', len(rows()) == n_before + 1 and rows()[-1]['action'] == 'share_add' and pl['pattern'] == 'file://192.168.1.20/School/Notes%202026/' and pl['name'] == 'School files')
+share('\\\\8.8.8.8\\x')
+check('a folder on the internet is rejected with a message', 'own network' in get('/manage') and len(rows()) == n_before + 1)
+share('C:\\Users\\Public')
+check('a local path is rejected', 'two backslashes' in get('/manage') and len(rows()) == n_before + 1)
+cfgs = json.load(open(CFG, encoding='utf-8-sig'))
+cfgs['urls'].append({'pattern': 'file://192.168.1.20/Docs/', 'name': 'Docs', 'link': 'file://192.168.1.20/Docs/', 'show': True, 'scope': 'all', 'folder': '\\\\192.168.1.20\\Docs'})
+json.dump(cfgs, open(CFG, 'w'))
+h = get('/manage')
+check('an allowed shared folder is listed as a folder, with Change and Remove', 'Shared folder \\\\192.168.1.20\\Docs' in h and 'value="file://192.168.1.20/Docs/"' in h)
+post('/manage/act', action='url_remove', pattern='file://192.168.1.20/Docs/')
+check('remove a shared folder queued with the exact pattern', rows()[-1]['action'] == 'url_remove' and json.loads(rows()[-1]['payload']) == {'pattern': 'file://192.168.1.20/Docs/'})
+post('/manage/act', action='url_scope', pattern='file://192.168.1.20/Docs/', who='some', scope=['omar-study'])
+check('change who may open a shared folder', rows()[-1]['action'] == 'url_scope' and json.loads(rows()[-1]['payload'])['scope'] == ['omar-study'])
+n_before = len(rows())
+post('/manage/act', action='url_remove', pattern='file:///C:/Windows/')
+check('a pattern that is not a shared folder cannot be queued', len(rows()) == n_before)
+cfgs['urls'] = [u for u in cfgs['urls'] if not u['pattern'].startswith('file://')]
+json.dump(cfgs, open(CFG, 'w'))
 check('unknown action -> 400', post('/manage/act', action='format_c').status_code == 400)
 total = len(rows())
 check('pending banner + auto-refresh script', ('Applying %d changes' % total) in get('/manage') and 'location.reload' in get('/manage'))
@@ -153,7 +184,7 @@ check('pending banner + auto-refresh script', ('Applying %d changes' % total) in
 n = R.process_pending(sg.connect(sg.CONTROL_DB), lambda req: ('toggle' not in req['action'], 'Could not do it' if 'toggle' in req['action'] else 'ok'), limit=50)
 h = get('/manage')
 check('all requests processed', n == total and 'Applying' not in h and 'location.reload' not in h)
-check('history shows done and not-applied, in plain words', 'Done' in h and 'Not applied' in h and 'Could not do it' in h and 'Allow Windows app' in h and 'Allow website school.example.com' in h)
+check('history shows done and not-applied, in plain words', 'Done' in h and 'Not applied' in h and 'Could not do it' in h and 'Allow Windows app' in h and 'Allow shared folder \\\\192.168.1.20\\School\\Notes 2026' in h)   # the list shows the 10 newest
 aud = [dict(r) for r in sg.connect(sg.CONTROL_DB).execute('SELECT who, action, detail FROM audit ORDER BY id')]
 check('audit log has unlock + applied + failed entries', {a['action'] for a in aud} >= {'manage-unlock', 'manage', 'manage-failed'}, str(len(aud)))
 post('/manage/lock')

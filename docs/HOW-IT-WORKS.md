@@ -38,6 +38,21 @@ On the laptop: code in `C:\Program Files\StudyGuard`, data in `C:\ProgramData\St
 - **Websites - Chrome policy per user.** Written into each study user's `HKCU\Software\Policies\Google\Chrome` by loading their `NTUSER.DAT`
   (profiles are pre-created with `CreateProfile`). The child cannot edit `HKCU\Software\Policies`. `URLBlocklist=*` + `URLAllowlist`, no Incognito/Guest,
   no DevTools, no extensions, no sync, history deletion off, a generated start page. Edge background/auto-start is switched off for study users.
+  Blocked means *navigations*, including embedded frames (a lesson video player from another host needs that host allowed), so local files are blocked too.
+  A **shared folder** is one more allow-list entry, stored in `config.json` -> `urls` as `file://<server>/<share>/<folder>/` plus a `folder` field (the Windows path, for display).
+  Rules (`ConvertTo-SgSharePattern` and `normalize_share` in `sg_requests.py`, identical): `\\host\share[\folder...]`;
+  host = private IPv4 (10/8, 172.16/12, 192.168/16) or a short name without dots; no administrative shares (`C$`); folder names only letters (any language), digits, space, dot, dash, underscore,
+  percent-encoded the way Chrome writes the URL. Not handled: network credentials (Windows 10/11 Pro refuse guest SMB logons by default, so the NAS normally needs a real account that the child's Windows user can sign in with).
+  **Chrome does not read `file://` entries like website entries** (lesson learned: the first version wrote `file://<server>/<share>/` into the policy and every file stayed "blocked").
+  From the Chromium source (`components/url_matcher/url_util.cc`, `net/base/filename_util.cc`): the entry is converted to a Windows file path (a server becomes `\\server\share`),
+  the server is **ignored**, only the path is compared (a prefix, case-sensitive), and `%xx` in the entry is decoded once while the opened address is compared still encoded.
+  So what is written for Chrome is `file:///<share>/<folder>/` with every `%` doubled (`ConvertTo-SgChromeFilter`), and `dev/test-share.ps1` checks it against a model of that matching.
+  The path match is also **case-sensitive** while Windows is not: a share typed `\\nas\school` but really called `School` stayed "blocked" for every file opened from Explorer (it uses the real spelling).
+  Each folder is therefore written in four spellings: as typed, lower, Capitalised, UPPER (a mixed spelling such as `SchoolFiles` has to be typed exactly).
+  Verified with real Chrome 158 on the laptop (headless, SYSTEM account, a scratch `HKU\.DEFAULT` policy): entry with the wrong capital -> `ERR_BLOCKED_BY_ADMINISTRATOR`; right capital, by IP or by name -> passes the policy;
+  `%2520` in the entry matches `%20` in the address and `%20` in the entry does not; the old `file://server/share/` form never matched; a sibling folder stays blocked.
+  **Consequence:** Chrome cannot limit a file entry to one server. The same folder path on another computer is allowed too (it still needs that computer to accept the child's sign-in).
+  The model is read from the source, not run in Chrome: test on the laptop (open a PDF from the folder as a study account).
 - **USB:** `HKCU\...\RemovableStorageDevices\Deny_All=1` per study user (keyboard/mouse/webcam keep working).
 - **Downloads:** the recorder watches the study profiles and deletes archive/executable extensions (list in `config.json` -> `guard.banned_ext`).
 - **Installs:** accounts are standard users; UAC asks for admin credentials on the secure desktop and does not list admin names; AppLocker MSI/Exe rules.
@@ -95,6 +110,7 @@ tasks, firewall -> rules (enforce on a new install unless "watch first" was chos
 - Policy logic is checkable without a child session: `Test-AppLockerPolicy -User <account>` on the generated policy (`data\applocker.xml`).
 - The setup questions are tested with scripted answers (every question goes through an `$Ask` scriptblock), including invalid input; `Setup-StudyLaptop.ps1 -DryRun` runs the whole flow without changing anything.
 - The request queue (`sg_requests.py`) is plain Python and tested with an in-memory database; `Invoke-SgRequest.ps1 -SkipApply` and `$env:SG_ROOT` let the PowerShell side run against a scratch folder.
+- Shared folders: `python dev/test_requests.py` (dashboard-side rules) and `powershell -File dev\test-share.ps1` (the same table on the PowerShell side, plus what is written into the Chrome policy and the start page, using a scratch registry key).
 - The dashboard can be previewed and tested with fake data (`dev/sg_demo.py`, Flask test client: login, unlock, CSRF, every request type, rejection of bad input, lockout).
 - Not run on a fresh Windows install; run `-DryRun` first on any new machine.
 

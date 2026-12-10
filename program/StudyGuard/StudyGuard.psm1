@@ -288,7 +288,8 @@ function Set-SgChromePolicy {
   $start = Get-SgStartUrl $User
   Set-SgString -Path $base -Name 'HomepageLocation' -Value $start
   Set-SgString -Path $base -Name 'NewTabPageLocation' -Value $start
-  $allow = @($Cfg.urls | Where-Object { Test-SgScope $_ $User } | ForEach-Object { $_.pattern }) + @($script:SgStartDirUrlPrefix)
+  $allow = @($Cfg.urls | Where-Object { Test-SgScope $_ $User } | ForEach-Object { ConvertTo-SgChromeFilter $_.pattern }) + @($script:SgStartDirUrlPrefix)
+  $allow = @($allow | Select-Object -Unique)
   Set-SgList -Base $base -Name 'URLBlocklist' -Items @('*')
   Set-SgList -Base $base -Name 'URLAllowlist' -Items $allow
   Set-SgList -Base $base -Name 'ExtensionInstallBlocklist' -Items @('*')
@@ -335,7 +336,7 @@ function Write-SgStartPage {
   $dir = $Cfg.start_dir
   if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
   $items = @($Cfg.urls | Where-Object { (Test-SgScope $_ $User) -and (Get-SgProp $_ 'show' $true) })
-  $links = ($items | ForEach-Object { '<a class="tile" href="{0}"><span>{1}</span><small>{2}</small></a>' -f (ConvertTo-SgXml $_.link), (ConvertTo-SgXml $_.name), (ConvertTo-SgXml $_.pattern) }) -join "`r`n"
+  $links = ($items | ForEach-Object { '<a class="tile" href="{0}"><span>{1}</span><small>{2}</small></a>' -f (ConvertTo-SgXml $_.link), (ConvertTo-SgXml $_.name), (ConvertTo-SgXml (Get-SgProp $_ 'folder' $_.pattern)) }) -join "`r`n"
   $html = @"
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Study browser</title>
@@ -423,6 +424,86 @@ function Remove-SgUrl {
   $cfg.urls = @($cfg.urls | Where-Object { $_.pattern -ne $Pattern })
   Save-SgConfig $cfg
   Write-SgLog "website removed: $Pattern  by $env:USERNAME"
+}
+
+# ---------------------------------------------------------------- network folders (shared folders), e.g. PDFs on a NAS
+# Chrome blocks every address that is not on the allow-list, and a folder on a network share is the address
+# file://<server>/<share>/<folder>/ . So a shared folder is one more allow-list entry (kept in config "urls" with
+# an extra "folder" field), limited to ONE folder: the children cannot browse the rest of the server.
+# Only a computer on a home network is accepted (private IPv4 address, or a short name without dots), the share must not
+# be an administrative one (C$), and the folder names may only contain letters, digits, space, dot, dash and underscore
+# (letters of any language are fine). sg_requests.py applies the same rules on the dashboard side.
+#
+# IMPORTANT (learned from the Chromium source, components/url_matcher/url_util.cc): Chrome reads a file:// allow-list entry
+# very differently from a website entry. It turns the entry into a Windows file path (a server name becomes a UNC path
+# \\server\share), IGNORES the server and compares only that path, and it decodes %xx in the entry while the address
+# being opened is compared still encoded. So the entry written for Chrome is NOT the stored pattern: see
+# ConvertTo-SgChromeFilter (server dropped, every % doubled). The stored pattern keeps the server for display and removal.
+#
+# Also learned (tested with real Chrome on the laptop): Chrome compares that path CASE-SENSITIVELY, Windows does not. A folder typed
+# as \\nas\school but really called "School" gave "page is blocked" for every file opened from Explorer (which uses the real
+# spelling). So for each shared folder these spellings are all allowed: as typed, all lower case, Capitalised, ALL CAPS.
+# (A mixed spelling such as SchoolFiles must be typed exactly; this is the one thing only Chrome could be asked to ignore.)
+# Returns one entry per spelling for a file:// pattern, the pattern itself for everything else.
+function ConvertTo-SgChromeFilter {
+  param([string]$Pattern)
+  if ($Pattern -notmatch '^file://([^/]+)/(.+)$') { return $Pattern }
+  $segs = @($Matches[2].TrimEnd('/') -split '/' | ForEach-Object { [uri]::UnescapeDataString($_) })
+  $forms = @(
+    , $segs
+    , @($segs | ForEach-Object { $_.ToLowerInvariant() })
+    , @($segs | ForEach-Object { if ($_.Length -gt 0) { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1).ToLowerInvariant() } else { $_ } })
+    , @($segs | ForEach-Object { $_.ToUpperInvariant() })
+  )
+  $out = @()
+  foreach ($f in $forms) { $out += ('file:///' + ((@($f | ForEach-Object { [uri]::EscapeDataString($_) })) -join '/') + '/') -replace '%', '%25' }
+  return @($out | Select-Object -Unique)
+}
+function ConvertTo-SgSharePattern {
+  param([Parameter(Mandatory)][string]$Path)
+  $s = $Path.Trim()
+  if ($s.Length -gt 240) { throw 'That folder path is too long.' }
+  $s = $s -replace '^file:', ''
+  $s = $s -replace '/', '\'
+  if ($s -notmatch '^\\\\') { throw 'Type the folder the way Windows shows it, starting with two backslashes, for example \\192.168.1.20\School' }
+  $parts = @($s.Substring(2).Trim('\') -split '\\')
+  if ($parts.Count -lt 2) { throw 'Add the share name after the computer, for example \\192.168.1.20\School' }
+  $hostName = $parts[0].ToLowerInvariant()
+  $isIp = $hostName -match '^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$'
+  if ($isIp) {
+    $o = @($hostName -split '\.' | ForEach-Object { [int]$_ })
+    if (@($o | Where-Object { $_ -gt 255 }).Count -gt 0) { throw "That is not a valid address: $hostName" }
+    $private = ($o[0] -eq 10) -or ($o[0] -eq 172 -and $o[1] -ge 16 -and $o[1] -le 31) -or ($o[0] -eq 192 -and $o[1] -eq 168)
+    if (-not $private) { throw 'Only a computer on your own network can be allowed (an address like 192.168.x.x, 10.x.x.x or 172.16-31.x.x).' }
+  } elseif ($hostName -notmatch '^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$') {
+    throw 'Use the computer''s network address (like 192.168.1.20) or its short name (like NAS, no dots).'
+  }
+  $enc = @()
+  foreach ($seg in $parts[1..($parts.Count - 1)]) {
+    if ($seg.Length -eq 0 -or $seg.Length -gt 80 -or $seg -ne $seg.Trim() -or $seg.EndsWith('.') -or $seg -match '^\.+$') { throw "That folder name is not allowed: '$seg'" }
+    foreach ($ch in $seg.ToCharArray()) {
+      $cat = [char]::GetUnicodeCategory($ch)
+      $ok = ($cat -in 'UppercaseLetter', 'LowercaseLetter', 'TitlecaseLetter', 'ModifierLetter', 'OtherLetter', 'DecimalDigitNumber') -or ('_ .-'.IndexOf($ch) -ge 0)
+      if (-not $ok) { throw "The folder name '$seg' contains a character that is not allowed ('$ch'). Use letters, digits, space, dot, dash or underscore." }
+    }
+    $enc += [uri]::EscapeDataString($seg)
+  }
+  $display = '\\' + $hostName + '\' + (($parts[1..($parts.Count - 1)]) -join '\')
+  [pscustomobject]@{ Pattern = ('file://' + $hostName + '/' + ($enc -join '/') + '/'); Display = $display; Name = $parts[$parts.Count - 1] }
+}
+
+function Add-SgShare {
+  param([Parameter(Mandatory)][string]$Path, [string]$Name, [string[]]$Scope = @('all'), [bool]$Show = $true)
+  $s = ConvertTo-SgSharePattern $Path
+  $sc = ConvertTo-SgScope $Scope
+  $cfg = Get-SgConfig
+  Backup-SgConfig
+  $label = $Name; if (-not $label) { $label = $s.Name }
+  if ($label.Length -gt 60) { $label = $label.Substring(0, 60) }
+  $item = [pscustomobject]@{ pattern = $s.Pattern; name = $label; link = $s.Pattern; show = $Show; scope = $sc; folder = $s.Display }
+  $cfg.urls = @(@($cfg.urls | Where-Object { $_.pattern -ne $s.Pattern }) + $item)
+  Save-SgConfig $cfg
+  Write-SgLog "shared folder allowed: $($s.Display) (scope: $($sc -join ','))  by $env:USERNAME"
 }
 
 function ConvertTo-SgRulePath {
@@ -790,6 +871,6 @@ function Get-SgStartupHelpers {
 }
 
 Export-ModuleMember -Function Remove-SgUserPolicies, Get-SgConfig, Save-SgConfig, Build-SgAppLockerXml, Invoke-SgApply, Get-SgStudyUsers, Write-SgLog, Get-SgProp, Test-SgScope, Set-SgAppLocker,
-  Add-SgUrl, Remove-SgUrl, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
+  Add-SgUrl, Remove-SgUrl, Add-SgShare, ConvertTo-SgSharePattern, ConvertTo-SgChromeFilter, Add-SgApp, Remove-SgApp, Set-SgAppEnabled, Set-SgItemScope, Get-SgAppPlan, Backup-SgConfig, Resolve-SgAppFolder, ConvertTo-SgRulePath,
   Get-SgInstalledPrograms, Write-SgInstalledPrograms, Get-SgStartupHelpers, Test-SgExeAllowed, Get-SgSha1Id,
   Get-SgInstalledAppx, Find-SgAppxForPath, Add-SgAppx, Set-SgAppxEnabled, Remove-SgAppx

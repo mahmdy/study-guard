@@ -68,7 +68,12 @@ browsing time, every page visited, sign-ins; switch between the study and the fr
 password again, stays open 15 minutes, and cannot change anything by itself: it sends a request that the laptop's recorder checks and applies within seconds.
 Programs are picked from the list of what is installed (never typed as a file path). **Windows apps from the Store (Photos, Notepad, Camera, Clock ...)** have their own
 box, because they are allowed as a whole app, not by file. Below the lists, "installed but not offered" says why a program is missing (not signed, not in `C:\Program Files`, risky type).
-The same thing is available on the laptop itself: the **Study Guard Manager** desktop shortcut (administrator account): *Add program* and *Add Windows app*.
+The same thing is available on the laptop itself: the **Study Guard Manager** desktop shortcut (administrator account): *Add program*, *Add Windows app* and *Add shared folder*.
+
+**Shared folders (PDFs and documents on a NAS or another computer):** a study account's Chrome blocks every address that is not allowed, and that includes local files.
+Allow one folder, written the way Windows shows it (for example `\\192.168.1.20\School`), and Chrome can open the PDFs and other files **in that folder only**. Only a computer on your own
+network is accepted (an address like `192.168.x.x` or a short name like `NAS`). The network device must also accept the sign-in of the child's Windows account; Study Guard does not store network passwords.
+Chrome can only match the folder *path*, not the computer: a folder with the same share and folder names on another computer would be opened too. Chrome compares the path with exact capital letters while Windows does not, so Study Guard allows the spelling you typed plus all-lowercase, Capitalised and ALL-CAPS; a mixed spelling such as `SchoolFiles` must be typed exactly as the share shows it.
 
 **Free time** - on the dashboard: extend a child's evening (+15 min, +30 min, +1 hour), cancel an extension, or change the hours (Settings).
 
@@ -87,6 +92,7 @@ The same thing is available on the laptop itself: the **Study Guard Manager** de
 |---|---|
 | A child cannot open a website they need | Dashboard > Manage > Allow a new website. Some sites sign in through a second address: allow that too. |
 | A program does not start | Dashboard > Manage > Programs (it must be installed **for all users**, in `C:\Program Files`, and be digitally signed). A Windows app such as Photos: Manage > "Allow a Windows app". |
+| A PDF on the network will not open | Dashboard > Manage > "Allow a shared folder on your network" (`\\server\share\folder`). If Chrome then asks for a sign-in or says access is denied, the NAS is refusing the child's Windows account: that is set on the NAS, not in Study Guard. |
 | "This executable is not signed" | Windows (Store) apps are signed as a package, not file by file: use **Allow a Windows app** (dashboard) or **Add Windows app** (Manager), not a file path under `C:\Program Files\WindowsApps`. |
 | Dashboard shows a yellow "cannot read its settings" banner | Study Guard Manager on the laptop > Status > Re-apply everything now |
 | Dashboard does not open | Is the laptop on and awake, on the home network, at the address shown in the summary? Add the `:8443`. |

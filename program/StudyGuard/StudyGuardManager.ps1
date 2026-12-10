@@ -107,8 +107,8 @@ $bAddApp = New-Button 'Add program...' 150; $bAddAppx = New-Button 'Add Windows 
 New-TabLayout $tp1 $lvApps @($bAddApp, $bAddAppx, $bToggle, $bScopeApp, $bDelApp) 'Programs: only ones installed for all users (inside C:\Program Files) and digitally signed can be added. Windows apps from the Store (Photos, Notepad, Camera ...) are added with "Add Windows app". Command Prompt, PowerShell, Settings and Microsoft Edge stay blocked for study accounts.'
 
 $lvUrls = New-ListView @('Website address', 'Name', 'Who can use it', 'On the start page') @(0.32, 0.24, 0.26, 0.18)
-$bAddUrl = New-Button 'Add website...' 150; $bScopeUrl = New-Button 'Change who...'; $bDelUrl = New-Button 'Remove' 100
-New-TabLayout $tp2 $lvUrls @($bAddUrl, $bScopeUrl, $bDelUrl) 'An address such as example.com also allows its sub-domains (www.example.com, app.example.com). Some sites sign in through another address, which may need adding too.'
+$bAddUrl = New-Button 'Add website...' 150; $bAddShare = New-Button 'Add shared folder...' 190; $bScopeUrl = New-Button 'Change who...'; $bDelUrl = New-Button 'Remove' 100
+New-TabLayout $tp2 $lvUrls @($bAddUrl, $bAddShare, $bScopeUrl, $bDelUrl) 'An address such as example.com also allows its sub-domains (www.example.com, app.example.com). Some sites sign in through another address, which may need adding too. A shared folder (for example \\192.168.1.20\School) lets Chrome open the files in that one folder.'
 
 $lblMode = New-Object System.Windows.Forms.Label
 $lblMode.AutoSize = $false; $lblMode.Dock = 'Fill'; $lblMode.Height = 52; $lblMode.Padding = New-Object System.Windows.Forms.Padding(10, 6, 10, 0); $lblMode.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
@@ -144,7 +144,7 @@ function Refresh-Lists {
   $lvUrls.Items.Clear()
   foreach ($u in @($cfg.urls)) {
     $show = 'No (sign-in helper)'; if (Get-SgProp $u 'show' $true) { $show = 'Yes' }
-    $it = New-Object System.Windows.Forms.ListViewItem($u.pattern); [void]$it.SubItems.Add($u.name); [void]$it.SubItems.Add((Format-Scope (Get-SgProp $u 'scope' 'all'))); [void]$it.SubItems.Add($show)
+    $it = New-Object System.Windows.Forms.ListViewItem((Get-SgProp $u 'folder' $u.pattern)); [void]$it.SubItems.Add($u.name); [void]$it.SubItems.Add((Format-Scope (Get-SgProp $u 'scope' 'all'))); [void]$it.SubItems.Add($show)
     $it.Tag = $u.pattern; [void]$lvUrls.Items.Add($it)
   }
   $m = 'Program blocking: ' + $(if ($cfg.mode -eq 'enforce') { 'ENFORCING (blocked programs are stopped)' } else { 'AUDIT only (nothing is blocked yet, it only records what would be)' })
@@ -239,6 +239,15 @@ $bAddUrl.Add_Click({
   $sc = Select-Scope 'all'; if ($null -eq $sc) { return }
   try { Add-SgUrl -Pattern $addr -Name $name -Scope $sc; Apply-Now } catch { Show-Error $_.Exception.Message }
 })
+$bAddShare.Add_Click({
+  $path = [Microsoft.VisualBasic.Interaction]::InputBox("Shared folder to allow, the way Windows shows it (for example: \\192.168.1.20\School):", 'Add shared folder', '')
+  if (-not $path) { return }
+  try { $plan = ConvertTo-SgSharePattern $path } catch { Show-Error $_.Exception.Message; return }
+  $name = [Microsoft.VisualBasic.Interaction]::InputBox('Name to show on the start page:', 'Add shared folder', $plan.Name)
+  if (-not $name) { return }
+  $sc = Select-Scope 'all'; if ($null -eq $sc) { return }
+  try { Add-SgShare -Path $path -Name $name -Scope $sc; Apply-Now } catch { Show-Error $_.Exception.Message }
+})
 $bScopeUrl.Add_Click({
   $k = Selected-Tag $lvUrls; if (-not $k) { return }
   $cur = ((Get-SgConfig).urls | Where-Object { $_.pattern -eq $k }).scope
@@ -271,7 +280,7 @@ if ($Screenshot) {
     $bmp.Save("$Screenshot-$i.png", [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     $i++
   }
-  foreach ($b in $bAddApp, $bToggle, $bScopeApp, $bDelApp, $bAddUrl, $bScopeUrl, $bDelUrl, $bApply, $bHist) {
+  foreach ($b in $bAddApp, $bToggle, $bScopeApp, $bDelApp, $bAddUrl, $bAddShare, $bScopeUrl, $bDelUrl, $bApply, $bHist) {
     $pt = $b.PointToScreen([System.Drawing.Point]::Empty); $cl = $form.PointToClient($pt)
     '{0,-24} at client ({1},{2}) size {3}x{4}  visible-in-window={5}' -f $b.Text, $cl.X, $cl.Y, $b.Width, $b.Height, (($cl.Y + $b.Height) -le $form.ClientSize.Height -and $cl.Y -ge 0)
   }

@@ -673,7 +673,7 @@ def settings():
 # recorder (the privileged part) validates and applies it, exactly like the Manager on the laptop does.
 INSTALLED_LIST = os.path.join(os.path.dirname(sg.CONTROL_DB), 'installed_programs.json')
 MANAGE_WINDOW = 15 * 60
-MANAGE_ACTIONS = ('url_add', 'url_remove', 'url_scope', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
+MANAGE_ACTIONS = ('url_add', 'url_remove', 'url_scope', 'share_add', 'app_add', 'app_toggle', 'app_remove', 'app_scope',
                   'appx_add', 'appx_toggle', 'appx_remove', 'appx_scope', 'scan')
 STATUS_TEXT = {'pending': 'Waiting', 'running': 'Applying', 'done': 'Done', 'failed': 'Not applied'}
 
@@ -757,7 +757,8 @@ def manage():
     urls = []
     for u in c.get('urls', []):
         sc = u.get('scope', 'all')
-        urls.append(dict(pattern=u.get('pattern', ''), name=u.get('name') or u.get('pattern', ''), hidden=(u.get('show') is False),
+        pat = str(u.get('pattern', ''))
+        urls.append(dict(pattern=pat, name=u.get('name') or pat, hidden=(u.get('show') is False), folder=str(u.get('folder', '')) if pat.startswith('file://') else '',
                          scope=scope_text(sc), who=scope_set(sc)))
     urls.sort(key=lambda r: (r['hidden'], r['name'].lower()))
     apps = []
@@ -825,8 +826,8 @@ def manage_act():
         abort(400)
     scope = 'all' if f.get('who', 'all') == 'all' else f.getlist('scope')
     p = {}
-    if action in ('url_add', 'url_remove', 'url_scope'):
-        p = {'pattern': f.get('pattern', ''), 'name': f.get('name', ''), 'scope': scope}
+    if action in ('url_add', 'url_remove', 'url_scope', 'share_add'):
+        p = {'pattern': f.get('pattern', ''), 'path': f.get('path', ''), 'name': f.get('name', ''), 'scope': scope}
     elif action == 'app_add':
         cand = {x['id']: x for x in installed_programs()[0]}.get(f.get('id', ''))
         if not cand:

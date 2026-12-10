@@ -16,6 +16,7 @@ try {
   $apply = $true
   switch ($a) {
     'url_add'    { Add-SgUrl -Pattern ([string]$p.pattern) -Name ([string]$p.name) -Scope $scope; $msg = "Website $($p.pattern) is allowed." }
+    'share_add'  { Add-SgShare -Path ([string]$p.path) -Name ([string]$p.name) -Scope $scope; $msg = "Shared folder $($p.path) is allowed." }
     'url_remove' { Remove-SgUrl -Pattern ([string]$p.pattern); $msg = "Website $($p.pattern) is no longer allowed." }
     'url_scope'  { Set-SgItemScope -Kind url -Key ([string]$p.pattern) -Scope $scope; $msg = "Changed who may open $($p.pattern)." }
     'app_add' {

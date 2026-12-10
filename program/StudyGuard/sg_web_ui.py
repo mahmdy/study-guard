@@ -463,7 +463,7 @@ TEMPLATES = {
   <thead><tr><th>Website</th><th>Who may open it</th><th>Change</th></tr></thead><tbody>
   {% for u in urls %}
   <tr>
-    <td class="who">{{ u.name }}<span class="sub mono">{{ u.pattern }}{% if u.hidden %} - sign-in helper (not shown on the start page){% endif %}</span></td>
+    <td class="who">{{ u.name }}<span class="sub mono">{% if u.folder %}Shared folder {{ u.folder }}{% else %}{{ u.pattern }}{% endif %}{% if u.hidden %} - sign-in helper (not shown on the start page){% endif %}</span></td>
     <td>{{ u.scope }}</td>
     <td><div class="acts">
       <details class="pop-d"><summary class="sm">Change who</summary>
@@ -471,7 +471,7 @@ TEMPLATES = {
           {{ who(u.who) }}<div><button class="primary" type="submit">Save</button></div></form></details>
       <details class="pop-d"><summary class="sm quiet">Remove</summary>
         <form class="pop" method="post" action="/manage/act"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="url_remove"><input type="hidden" name="pattern" value="{{ u.pattern }}">
-          <span>Stop allowing <strong>{{ u.pattern }}</strong>?</span><div><button class="sm danger" type="submit">Yes, remove it</button></div></form></details>
+          <span>Stop allowing <strong>{{ u.folder or u.pattern }}</strong>?</span><div><button class="sm danger" type="submit">Yes, remove it</button></div></form></details>
     </div></td>
   </tr>
   {% else %}<tr><td colspan="3"><div class="empty">No websites are allowed yet.</div></td></tr>{% endfor %}
@@ -487,6 +487,18 @@ TEMPLATES = {
   {{ who(none) }}
   <div><button class="primary" type="submit">Allow website</button></div>
   <p class="note" style="margin:0">Type the address without https://. "school.example.com" also allows its sub-pages. Some sites sign in through another address; if the sign-in page is blocked, allow that address too.</p>
+</form>
+
+<form class="card addform" method="post" action="/manage/act" style="margin-top:14px">
+  <input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="share_add">
+  <h3 style="margin:0">Allow a shared folder on your network (for example PDFs on a NAS)</h3>
+  <div class="f">
+    <label class="fl">Folder<input type="text" name="path" placeholder="\\\\192.168.1.20\\School" required maxlength="240" autocomplete="off" spellcheck="false"></label>
+    <label class="fl">Name (optional)<input type="text" name="name" placeholder="School files" maxlength="60" autocomplete="off"></label>
+  </div>
+  {{ who(none) }}
+  <div><button class="primary" type="submit">Allow folder</button></div>
+  <p class="note" style="margin:0">Type the folder the way Windows shows it. Chrome can then open the files in that one folder (PDFs, pictures, documents); the rest of the computer stays blocked. Chrome can match only the folder path, not the computer, so the same share and folder name on another computer would be opened too; type the name with the same capital letters as the share shows (all-lowercase, Capitalised and ALL-CAPS spellings are also covered). The folder must also let the laptop in: the network device has to accept the sign-in of the child's Windows account.</p>
 </form>
 
 <h2 class="sect">Programs</h2>
